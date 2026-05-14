@@ -1,11 +1,50 @@
 const crypto = require("node:crypto");
-const config = require("./config");
+const storage = require("./storage");
 
-const providerLabels = {
-  doubao: "豆包图像生成",
-  gpt: "GPT Image",
-  nanobanana: "Nano Banana"
-};
+const providerCatalog = [
+  {
+    id: "doubao",
+    name: "豆包图像生成",
+    category: "image",
+    defaultEndpoint: "",
+    defaultMethod: "POST",
+    requestMode: "generic-json"
+  },
+  {
+    id: "gpt",
+    name: "GPT Image",
+    category: "image",
+    defaultEndpoint: "https://api.openai.com/v1/images/generations",
+    defaultMethod: "POST",
+    requestMode: "openai-image"
+  },
+  {
+    id: "nanobanana",
+    name: "Nano Banana",
+    category: "image",
+    defaultEndpoint: "",
+    defaultMethod: "POST",
+    requestMode: "generic-json"
+  },
+  {
+    id: "seedance",
+    name: "Seedance",
+    category: "video",
+    defaultEndpoint: "",
+    defaultMethod: "POST",
+    requestMode: "generic-json"
+  },
+  {
+    id: "hunyuan",
+    name: "腾讯混元 3D",
+    category: "model",
+    defaultEndpoint: "",
+    defaultMethod: "POST",
+    requestMode: "generic-json"
+  }
+];
+
+const providerLabels = Object.fromEntries(providerCatalog.map((item) => [item.id, item.name]));
 
 const poseLabels = {
   stand: "站立展示",
@@ -21,9 +60,78 @@ const viewModeLabels = {
   auto: "自动识别"
 };
 
+async function listProviderConfigs({ exposeSecrets = false } = {}) {
+  const saved = await storage.readProviderConfigs();
+  return providerCatalog.map((item) => {
+    const config = {
+      enabled: false,
+      endpoint: item.defaultEndpoint,
+      method: item.defaultMethod,
+      requestMode: item.requestMode,
+      authType: "bearer",
+      apiKey: "",
+      model: "",
+      responseAssetUrlPath: "",
+      extraHeaders: {},
+      ...saved[item.id]
+    };
+
+    return exposeSecrets ? { ...item, ...config } : redactProviderConfig({ ...item, ...config });
+  });
+}
+
+async function updateProviderConfig(providerId, input) {
+  const catalogItem = providerCatalog.find((item) => item.id === providerId);
+  if (!catalogItem) {
+    const error = new Error(`Unknown provider: ${providerId}`);
+    error.statusCode = 404;
+    throw error;
+  }
+
+  const saved = await storage.readProviderConfigs();
+  const current = saved[providerId] || {};
+  const next = {
+    ...current,
+    enabled: Boolean(input.enabled),
+    endpoint: String(input.endpoint || "").trim(),
+    method: String(input.method || "POST").toUpperCase(),
+    requestMode: String(input.requestMode || catalogItem.requestMode),
+    authType: String(input.authType || "bearer"),
+    model: String(input.model || "").trim(),
+    responseAssetUrlPath: String(input.responseAssetUrlPath || "").trim(),
+    extraHeaders: normalizeExtraHeaders(input.extraHeaders)
+  };
+
+  if (typeof input.apiKey === "string" && input.apiKey.trim()) {
+    next.apiKey = input.apiKey.trim();
+  } else if (current.apiKey) {
+    next.apiKey = current.apiKey;
+  }
+
+  saved[providerId] = next;
+  await storage.writeProviderConfigs(saved);
+  return redactProviderConfig({ ...catalogItem, ...next });
+}
+
 async function generatePoseImage(payload) {
-  if (!config.mockMode) {
-    return callImageProvider(payload);
+  const providerId = payload.provider;
+  const providerConfig = await getEnabledProviderConfig(providerId);
+
+  if (providerConfig) {
+    const providerResult = await callConfiguredProvider(providerConfig, buildImageProviderPayload(payload, providerConfig));
+    return createAsset({
+      type: "image",
+      title: `${poseLabels[payload.pose] || "自定义"}角色图`,
+      description: `${providerConfig.name} 生成，输入模式：${viewModeLabels[payload.viewMode] || payload.viewMode}。`,
+      tags: [
+        providerConfig.name,
+        viewModeLabels[payload.viewMode] || payload.viewMode,
+        poseLabels[payload.pose] || payload.pose
+      ],
+      payload,
+      providerJobId: providerResult.providerJobId,
+      providerResult
+    });
   }
 
   await delay(450);
@@ -42,8 +150,19 @@ async function generatePoseImage(payload) {
 }
 
 async function generateSeedanceVideo(payload) {
-  if (!config.mockMode) {
-    return callSeedance(payload);
+  const providerConfig = await getEnabledProviderConfig("seedance");
+
+  if (providerConfig) {
+    const providerResult = await callConfiguredProvider(providerConfig, payload);
+    return createAsset({
+      type: "video",
+      title: "Seedance 角色视频",
+      description: `${payload.ratio}，${payload.duration} 秒，镜头：${payload.camera}，运动：${payload.motion}。`,
+      tags: ["Seedance", payload.ratio, `${payload.duration}秒`],
+      payload,
+      providerJobId: providerResult.providerJobId,
+      providerResult
+    });
   }
 
   await delay(520);
@@ -58,8 +177,24 @@ async function generateSeedanceVideo(payload) {
 }
 
 async function generateHunyuanModel(payload) {
-  if (!config.mockMode) {
-    return callHunyuan(payload);
+  const providerConfig = await getEnabledProviderConfig("hunyuan");
+
+  if (providerConfig) {
+    const providerResult = await callConfiguredProvider(providerConfig, payload);
+    return createAsset({
+      type: "model",
+      title: `角色模型.${payload.format || "glb"}`,
+      description: `先由 ${providerLabels[payload.provider] || payload.provider} 补齐多视角，再调用腾讯混元生成 ${(payload.format || "glb").toUpperCase()}。`,
+      tags: [
+        providerLabels[payload.provider] || payload.provider,
+        "腾讯混元",
+        String(payload.format || "glb").toUpperCase(),
+        payload.quality || "standard"
+      ],
+      payload,
+      providerJobId: providerResult.providerJobId,
+      providerResult
+    });
   }
 
   await delay(640);
@@ -78,22 +213,117 @@ async function generateHunyuanModel(payload) {
   });
 }
 
-async function callImageProvider(payload) {
-  throw missingProvider("图片生成", payload.provider);
+async function getEnabledProviderConfig(providerId) {
+  const configs = await listProviderConfigs({ exposeSecrets: true });
+  const providerConfig = configs.find((item) => item.id === providerId);
+  if (!providerConfig || !providerConfig.enabled || !providerConfig.endpoint) return null;
+  return providerConfig;
 }
 
-async function callSeedance() {
-  throw missingProvider("Seedance", "seedance");
+async function callConfiguredProvider(providerConfig, body) {
+  if (!global.fetch) {
+    const error = new Error("当前 Node 版本不支持 fetch，无法调用外部模型 API。");
+    error.statusCode = 500;
+    throw error;
+  }
+
+  const response = await fetch(providerConfig.endpoint, {
+    method: providerConfig.method || "POST",
+    headers: buildHeaders(providerConfig),
+    body: providerConfig.method === "GET" ? undefined : JSON.stringify(body)
+  });
+
+  const text = await response.text();
+  const parsed = parseMaybeJson(text);
+
+  if (!response.ok) {
+    const error = new Error(`Provider ${providerConfig.name} failed with HTTP ${response.status}`);
+    error.statusCode = 502;
+    error.providerResponse = parsed || text;
+    throw error;
+  }
+
+  return {
+    providerJobId: getPath(parsed, "id") || getPath(parsed, "task_id") || getPath(parsed, "data.id") || `provider_${shortId()}`,
+    assetUrl: providerConfig.responseAssetUrlPath ? getPath(parsed, providerConfig.responseAssetUrlPath) : undefined,
+    raw: parsed || text
+  };
 }
 
-async function callHunyuan() {
-  throw missingProvider("腾讯混元 3D", "hunyuan");
+function buildImageProviderPayload(payload, providerConfig) {
+  if (providerConfig.requestMode === "openai-image") {
+    return {
+      model: providerConfig.model || "gpt-image-1",
+      prompt: payload.prompt || `${poseLabels[payload.pose] || payload.pose}，保持角色一致`,
+      size: "1024x1024"
+    };
+  }
+
+  return payload;
 }
 
-function missingProvider(label, provider) {
-  const error = new Error(`${label} provider "${provider}" is not configured. Set MOCK_MODE=true or add provider integration.`);
-  error.statusCode = 501;
-  return error;
+function buildHeaders(providerConfig) {
+  const headers = {
+    "Content-Type": "application/json",
+    ...providerConfig.extraHeaders
+  };
+
+  if (providerConfig.apiKey && providerConfig.authType === "bearer") {
+    headers.Authorization = `Bearer ${providerConfig.apiKey}`;
+  }
+
+  if (providerConfig.apiKey && providerConfig.authType === "x-api-key") {
+    headers["x-api-key"] = providerConfig.apiKey;
+  }
+
+  return headers;
+}
+
+function normalizeExtraHeaders(extraHeaders) {
+  if (!extraHeaders) return {};
+  if (typeof extraHeaders === "object" && !Array.isArray(extraHeaders)) return extraHeaders;
+
+  try {
+    const parsed = JSON.parse(extraHeaders);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+  } catch (error) {
+    return {};
+  }
+
+  return {};
+}
+
+function redactProviderConfig(config) {
+  const hasApiKey = Boolean(config.apiKey);
+  const { apiKey, ...safeConfig } = config;
+  return {
+    ...safeConfig,
+    hasApiKey,
+    apiKeyMasked: hasApiKey ? maskSecret(apiKey) : ""
+  };
+}
+
+function maskSecret(value) {
+  if (!value) return "";
+  if (value.length <= 8) return "********";
+  return `${value.slice(0, 4)}****${value.slice(-4)}`;
+}
+
+function parseMaybeJson(text) {
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    return null;
+  }
+}
+
+function getPath(input, path) {
+  if (!input || !path) return undefined;
+  return path.split(".").reduce((value, key) => {
+    if (value == null) return undefined;
+    return value[key];
+  }, input);
 }
 
 function createAsset(input) {
@@ -113,6 +343,8 @@ function delay(ms) {
 }
 
 module.exports = {
+  listProviderConfigs,
+  updateProviderConfig,
   generatePoseImage,
   generateSeedanceVideo,
   generateHunyuanModel

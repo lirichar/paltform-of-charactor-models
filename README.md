@@ -26,6 +26,8 @@ http://localhost:5178
 
 - `GET /api/health`：健康检查
 - `GET /api/assets`：资产列表
+- `GET /api/provider-configs`：读取模型 API 配置，密钥只返回掩码
+- `PUT /api/provider-configs`：保存模型 API 配置
 - `POST /api/generate/pose-image`：生成姿势图片
 - `POST /api/generate/video`：生成 Seedance 视频
 - `POST /api/generate/model`：生成腾讯混元 3D 模型
@@ -44,7 +46,25 @@ server/providers.js
 server/config.js
 ```
 
-默认 `MOCK_MODE=true`。后续接真实服务时，可以设置环境变量：
+现在可以在前端“模型配置”页面直接填写：
+
+- Endpoint
+- API Key
+- 认证方式：Bearer / x-api-key / 无认证
+- 请求模式：通用 JSON / OpenAI 图片
+- 模型名
+- 结果 URL 路径
+- 额外 Headers
+
+配置保存到：
+
+```text
+data/provider-configs.json
+```
+
+该文件已被 `.gitignore` 忽略。启用并填写 endpoint 后，生成任务会优先调用真实模型接口；未启用时继续走 mock。
+
+也可以通过环境变量预留配置：
 
 ```text
 DOUBAO_IMAGE_ENDPOINT
@@ -68,3 +88,5 @@ data/assets.json
 ```
 
 该文件已被 `.gitignore` 忽略，避免把本地生成数据提交进仓库。
+
+模型 API Key 目前只适合本地开发保存。上线前需要改成数据库加密存储或密钥管理服务。

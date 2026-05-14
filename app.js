@@ -25,6 +25,7 @@
   const state = {
     page: "pose",
     pose: "stand",
+    providerConfigs: [],
     uploads: {
       pose: [],
       video: [],
@@ -83,6 +84,7 @@
     bindDropzones();
     bindActions();
     syncAssetsFromServer();
+    loadProviderConfigs();
     renderAssets();
     renderPipeline("idle");
   }
@@ -150,6 +152,7 @@
     document.getElementById("loadDemoPose").addEventListener("click", loadDemoPose);
     document.getElementById("createDemoAssets").addEventListener("click", seedAssets);
     document.getElementById("assetFilter").addEventListener("change", renderAssets);
+    document.getElementById("refreshProviderConfigs").addEventListener("click", loadProviderConfigs);
 
     document.querySelectorAll("[data-open-assets]").forEach((button) => {
       button.addEventListener("click", () => {
@@ -252,6 +255,133 @@
     } finally {
       setBusy(button, false, "生成 3D 模型");
     }
+  }
+
+  async function loadProviderConfigs() {
+    const summary = document.getElementById("providerConfigSummary");
+    summary.textContent = "加载中";
+
+    try {
+      const response = await fetch(`${API_BASE}/api/provider-configs`);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      state.providerConfigs = data.providers || [];
+      renderProviderConfigs();
+    } catch (error) {
+      summary.textContent = "后端未启动";
+      document.getElementById("providerConfigGrid").innerHTML = emptyState(
+        "无法加载配置",
+        "请先通过 npm start 启动本地后端，再配置模型 API。"
+      );
+    }
+  }
+
+  function renderProviderConfigs() {
+    const grid = document.getElementById("providerConfigGrid");
+    const enabledCount = state.providerConfigs.filter((item) => item.enabled).length;
+    document.getElementById("providerConfigSummary").textContent = `${enabledCount}/${state.providerConfigs.length} 已启用`;
+
+    grid.innerHTML = state.providerConfigs.map((provider) => `
+      <article class="provider-card" data-provider-id="${provider.id}">
+        <div class="provider-card-head">
+          <div class="provider-title">
+            <strong>${escapeHtml(provider.name)}</strong>
+            <span>${escapeHtml(provider.category)} · ${provider.hasApiKey ? `已保存密钥 ${provider.apiKeyMasked}` : "未保存密钥"}</span>
+          </div>
+          <label class="switch-row">
+            <input type="checkbox" data-field="enabled" ${provider.enabled ? "checked" : ""} />
+            启用
+          </label>
+        </div>
+        <div class="provider-form">
+          <div class="field full">
+            <label>Endpoint</label>
+            <input data-field="endpoint" value="${escapeHtml(provider.endpoint || "")}" placeholder="https://api.example.com/v1/..." />
+          </div>
+          <div class="field">
+            <label>API Key</label>
+            <input data-field="apiKey" type="password" placeholder="${provider.hasApiKey ? "留空保持已有密钥" : "输入 API Key"}" />
+          </div>
+          <div class="field">
+            <label>认证方式</label>
+            <select data-field="authType">
+              <option value="bearer" ${provider.authType === "bearer" ? "selected" : ""}>Authorization: Bearer</option>
+              <option value="x-api-key" ${provider.authType === "x-api-key" ? "selected" : ""}>x-api-key</option>
+              <option value="none" ${provider.authType === "none" ? "selected" : ""}>无认证</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>请求方式</label>
+            <select data-field="method">
+              <option value="POST" ${provider.method === "POST" ? "selected" : ""}>POST</option>
+              <option value="GET" ${provider.method === "GET" ? "selected" : ""}>GET</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>请求模式</label>
+            <select data-field="requestMode">
+              <option value="generic-json" ${provider.requestMode === "generic-json" ? "selected" : ""}>通用 JSON</option>
+              <option value="openai-image" ${provider.requestMode === "openai-image" ? "selected" : ""}>OpenAI 图片</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>模型名</label>
+            <input data-field="model" value="${escapeHtml(provider.model || "")}" placeholder="例如 gpt-image-1 / seedance-..." />
+          </div>
+          <div class="field">
+            <label>结果 URL 路径</label>
+            <input data-field="responseAssetUrlPath" value="${escapeHtml(provider.responseAssetUrlPath || "")}" placeholder="例如 data.0.url" />
+          </div>
+          <div class="field full">
+            <label>额外 Headers(JSON)</label>
+            <textarea data-field="extraHeaders" placeholder='{"X-Custom-Header":"value"}'>${escapeHtml(JSON.stringify(provider.extraHeaders || {}, null, 2))}</textarea>
+          </div>
+          <div class="provider-actions">
+            <button class="secondary-button" data-action="test-provider" type="button">测试</button>
+            <button class="primary-button" data-action="save-provider" type="button">保存配置</button>
+          </div>
+        </div>
+      </article>
+    `).join("");
+
+    grid.querySelectorAll("[data-action='save-provider']").forEach((button) => {
+      button.addEventListener("click", () => saveProviderConfig(button.closest(".provider-card")));
+    });
+    grid.querySelectorAll("[data-action='test-provider']").forEach((button) => {
+      button.addEventListener("click", () => showToast("测试会在下一步接入专用探测接口；当前请保存后用生成任务验证。"));
+    });
+  }
+
+  async function saveProviderConfig(card) {
+    const button = card.querySelector("[data-action='save-provider']");
+    const payload = collectProviderCard(card);
+    setBusy(button, true, "保存中...");
+
+    try {
+      const response = await fetch(`${API_BASE}/api/provider-configs`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      state.providerConfigs = state.providerConfigs.map((item) => item.id === data.provider.id ? data.provider : item);
+      renderProviderConfigs();
+      showToast(`${data.provider.name} 配置已保存。`);
+    } catch (error) {
+      showToast("保存失败，请确认后端已启动。");
+    } finally {
+      setBusy(button, false, "保存配置");
+    }
+  }
+
+  function collectProviderCard(card) {
+    const payload = { id: card.dataset.providerId };
+    card.querySelectorAll("[data-field]").forEach((input) => {
+      const field = input.dataset.field;
+      payload[field] = input.type === "checkbox" ? input.checked : input.value;
+    });
+    return payload;
   }
 
   function clearPose() {

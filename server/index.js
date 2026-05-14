@@ -9,6 +9,8 @@ const providers = require("./providers");
 const routes = {
   "GET /api/health": health,
   "GET /api/assets": listAssets,
+  "GET /api/provider-configs": listProviderConfigs,
+  "PUT /api/provider-configs": updateProviderConfig,
   "POST /api/generate/pose-image": generatePoseImage,
   "POST /api/generate/video": generateVideo,
   "POST /api/generate/model": generateModel
@@ -18,6 +20,11 @@ const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, `http://${req.headers.host}`);
     const routeKey = `${req.method} ${url.pathname}`;
+
+    if (req.method === "OPTIONS") {
+      sendOptions(res);
+      return;
+    }
 
     if (routes[routeKey]) {
       await routes[routeKey](req, res);
@@ -53,6 +60,18 @@ async function health(req, res) {
 async function listAssets(req, res) {
   const assets = await storage.readAssets();
   sendJson(res, 200, { assets });
+}
+
+async function listProviderConfigs(req, res) {
+  const providersConfig = await providers.listProviderConfigs();
+  sendJson(res, 200, { providers: providersConfig });
+}
+
+async function updateProviderConfig(req, res) {
+  const payload = await readJson(req);
+  requireFields(payload, ["id"]);
+  const providerConfig = await providers.updateProviderConfig(payload.id, payload);
+  sendJson(res, 200, { provider: providerConfig });
 }
 
 async function generatePoseImage(req, res) {
@@ -138,9 +157,20 @@ function requireFields(payload, fields) {
 function sendJson(res, status, body) {
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
-    "Access-Control-Allow-Origin": "*"
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET,POST,PUT,OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type,Authorization"
   });
   res.end(JSON.stringify(body));
+}
+
+function sendOptions(res) {
+  res.writeHead(204, {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET,POST,PUT,OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type,Authorization"
+  });
+  res.end();
 }
 
 function contentType(filePath) {

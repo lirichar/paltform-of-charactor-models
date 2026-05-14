@@ -34,6 +34,10 @@
           <span class="nav-icon">A</span>
           <span>资产库</span>
         </button>
+        <button class="nav-item" data-page="settings" type="button">
+          <span class="nav-icon">S</span>
+          <span>模型配置</span>
+        </button>
       </nav>
 
       <div class="sidebar-card">
@@ -323,6 +327,25 @@
             <span class="pill" id="assetSummary">0 个</span>
           </div>
           <div class="asset-grid" id="assetGrid"></div>
+        </section>
+      </section>
+
+      <section class="page" id="page-settings">
+        <header class="page-header">
+          <div>
+            <span class="eyebrow">Settings</span>
+            <h2>模型 API 配置</h2>
+            <p>配置豆包、GPT Image、Nano Banana、Seedance 和腾讯混元的 API 地址与密钥。启用后生成任务会优先调用真实接口。</p>
+          </div>
+          <button class="ghost-button" id="refreshProviderConfigs" type="button">刷新配置</button>
+        </header>
+
+        <section class="surface">
+          <div class="surface-header">
+            <h3>供应商配置</h3>
+            <span class="pill" id="providerConfigSummary">未加载</span>
+          </div>
+          <div class="provider-config-grid" id="providerConfigGrid"></div>
         </section>
       </section>
     </main>

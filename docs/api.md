@@ -66,3 +66,52 @@
   "prompt": "适合游戏引擎预览"
 }
 ```
+
+## 读取模型配置
+
+`GET /api/provider-configs`
+
+响应不会返回原始 API Key，只返回 `hasApiKey` 和 `apiKeyMasked`。
+
+```json
+{
+  "providers": [
+    {
+      "id": "gpt",
+      "name": "GPT Image",
+      "category": "image",
+      "enabled": true,
+      "endpoint": "https://api.openai.com/v1/images/generations",
+      "method": "POST",
+      "requestMode": "openai-image",
+      "authType": "bearer",
+      "model": "gpt-image-1",
+      "responseAssetUrlPath": "data.0.url",
+      "extraHeaders": {},
+      "hasApiKey": true,
+      "apiKeyMasked": "sk-p****abcd"
+    }
+  ]
+}
+```
+
+## 保存模型配置
+
+`PUT /api/provider-configs`
+
+```json
+{
+  "id": "gpt",
+  "enabled": true,
+  "endpoint": "https://api.openai.com/v1/images/generations",
+  "method": "POST",
+  "requestMode": "openai-image",
+  "authType": "bearer",
+  "apiKey": "sk-...",
+  "model": "gpt-image-1",
+  "responseAssetUrlPath": "data.0.url",
+  "extraHeaders": {}
+}
+```
+
+`apiKey` 留空时，后端会保留原有密钥。
