@@ -115,3 +115,14 @@
 ```
 
 `apiKey` 留空时，后端会保留原有密钥。
+
+当前支持的 `requestMode`：
+
+- `generic-json`
+- `openai-image`
+- `volcengine-seedream-image`
+- `gemini-image`
+- `volcengine-seedance-task`
+- `tencent-hunyuan3d`
+
+供应商请求体映射详见 `docs/provider-api-normalization.md`。

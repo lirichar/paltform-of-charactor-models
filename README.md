@@ -52,6 +52,12 @@ server/config.js
 - API Key
 - 认证方式：Bearer / x-api-key / 无认证
 - 请求模式：通用 JSON / OpenAI 图片
+- 已规范的请求模式：
+  - `openai-image`
+  - `volcengine-seedream-image`
+  - `gemini-image`
+  - `volcengine-seedance-task`
+  - `tencent-hunyuan3d`
 - 模型名
 - 结果 URL 路径
 - 额外 Headers
@@ -90,3 +96,9 @@ data/assets.json
 该文件已被 `.gitignore` 忽略，避免把本地生成数据提交进仓库。
 
 模型 API Key 目前只适合本地开发保存。上线前需要改成数据库加密存储或密钥管理服务。
+
+更详细的供应商 API 格式见：
+
+```text
+docs/provider-api-normalization.md
+```

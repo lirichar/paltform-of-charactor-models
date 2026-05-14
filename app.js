@@ -307,6 +307,7 @@
             <select data-field="authType">
               <option value="bearer" ${provider.authType === "bearer" ? "selected" : ""}>Authorization: Bearer</option>
               <option value="x-api-key" ${provider.authType === "x-api-key" ? "selected" : ""}>x-api-key</option>
+              <option value="x-goog-api-key" ${provider.authType === "x-goog-api-key" ? "selected" : ""}>x-goog-api-key</option>
               <option value="none" ${provider.authType === "none" ? "selected" : ""}>无认证</option>
             </select>
           </div>
@@ -322,6 +323,10 @@
             <select data-field="requestMode">
               <option value="generic-json" ${provider.requestMode === "generic-json" ? "selected" : ""}>通用 JSON</option>
               <option value="openai-image" ${provider.requestMode === "openai-image" ? "selected" : ""}>OpenAI 图片</option>
+              <option value="gemini-image" ${provider.requestMode === "gemini-image" ? "selected" : ""}>Gemini/Nano Banana 图片</option>
+              <option value="volcengine-seedream-image" ${provider.requestMode === "volcengine-seedream-image" ? "selected" : ""}>火山方舟 Seedream 图片</option>
+              <option value="volcengine-seedance-task" ${provider.requestMode === "volcengine-seedance-task" ? "selected" : ""}>火山方舟 Seedance 任务</option>
+              <option value="tencent-hunyuan3d" ${provider.requestMode === "tencent-hunyuan3d" ? "selected" : ""}>腾讯混元 3D</option>
             </select>
           </div>
           <div class="field">
