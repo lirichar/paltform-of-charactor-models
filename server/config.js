@@ -1,0 +1,40 @@
+const path = require("node:path");
+
+const rootDir = path.resolve(__dirname, "..");
+
+const config = {
+  port: Number(process.env.PORT || 5178),
+  rootDir,
+  publicDir: rootDir,
+  dataDir: path.join(rootDir, "data"),
+  mockMode: process.env.MOCK_MODE !== "false",
+  providers: {
+    doubao: {
+      name: "豆包图像生成",
+      endpoint: process.env.DOUBAO_IMAGE_ENDPOINT || "",
+      apiKey: process.env.DOUBAO_API_KEY || ""
+    },
+    gpt: {
+      name: "GPT Image",
+      endpoint: process.env.GPT_IMAGE_ENDPOINT || "",
+      apiKey: process.env.OPENAI_API_KEY || ""
+    },
+    nanobanana: {
+      name: "Nano Banana",
+      endpoint: process.env.NANOBANANA_IMAGE_ENDPOINT || "",
+      apiKey: process.env.NANOBANANA_API_KEY || ""
+    },
+    seedance: {
+      name: "Seedance",
+      endpoint: process.env.SEEDANCE_ENDPOINT || "",
+      apiKey: process.env.SEEDANCE_API_KEY || ""
+    },
+    hunyuan: {
+      name: "腾讯混元 3D",
+      endpoint: process.env.HUNYUAN_3D_ENDPOINT || "",
+      apiKey: process.env.HUNYUAN_API_KEY || ""
+    }
+  }
+};
+
+module.exports = config;

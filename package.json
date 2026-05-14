@@ -1,0 +1,14 @@
+{
+  "name": "ai-character-platform",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AI character image, video, and 3D asset generation platform.",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node server/index.js",
+    "check": "node --check server/index.js && node --check app.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
