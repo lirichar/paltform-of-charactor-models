@@ -1,0 +1,529 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>管理后台 — AI 角色生成平台</title>
+  <style>
+    :root {
+      --bg: #f4f6f8;
+      --panel: #ffffff;
+      --ink: #182230;
+      --muted: #667085;
+      --line: #d9e0e8;
+      --brand: #1769e0;
+      --brand-dark: #0f4eb0;
+      --brand-soft: #eaf2ff;
+      --green: #12805c;
+      --green-soft: #e6f7ef;
+      --amber: #b54708;
+      --amber-soft: #fef3e8;
+      --red: #c83227;
+      --red-soft: #fde8e7;
+      --shadow: 0 14px 34px rgba(16, 24, 40, 0.08);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: var(--bg); color: var(--ink); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif; }
+    button, input, select, textarea { font: inherit; }
+    button { border: 0; cursor: pointer; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 10px 14px; text-align: left; border-bottom: 1px solid var(--line); font-size: 13px; }
+    th { color: var(--muted); font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; background: #f8fafc; position: sticky; top: 0; }
+    tr:hover td { background: #fbfcfe; }
+
+    .layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); min-height: 100vh; }
+
+    /* Sidebar */
+    .sidebar { background: #101828; color: #fff; padding: 24px 16px; display: flex; flex-direction: column; gap: 8px; }
+    .sidebar-brand { display: flex; gap: 10px; align-items: center; padding: 0 8px 20px; border-bottom: 1px solid rgba(255,255,255,0.1); margin-bottom: 12px; }
+    .sidebar-mark { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 8px; background: #fff; color: #101828; font-weight: 900; font-size: 14px; }
+    .sidebar-brand h1 { font-size: 16px; letter-spacing: 0; }
+    .sidebar-brand p { font-size: 11px; color: #aeb8c8; margin-top: 2px; }
+    .nav-item { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 8px; background: transparent; color: #d2d9e5; text-align: left; font-size: 13px; }
+    .nav-item:hover, .nav-item.active { background: rgba(255,255,255,0.12); color: #fff; }
+    .nav-icon { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 6px; background: rgba(255,255,255,0.12); font-size: 11px; font-weight: 800; }
+    .sidebar-footer { margin-top: auto; padding: 12px 8px; font-size: 11px; color: #667085; }
+    .sidebar-footer a { color: var(--brand); text-decoration: none; }
+
+    /* Main */
+    .main { padding: 28px; overflow-y: auto; max-height: 100vh; }
+    .page { display: none; }
+    .page.active { display: block; }
+    .page-header { margin-bottom: 24px; }
+    .page-header h2 { font-size: 26px; margin: 0 0 6px; }
+    .page-header p { color: var(--muted); font-size: 14px; }
+
+    /* Stats cards */
+    .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-bottom: 24px; }
+    .stat-card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 20px; box-shadow: var(--shadow); }
+    .stat-card .label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; font-weight: 700; }
+    .stat-card .value { font-size: 32px; font-weight: 800; margin: 6px 0 2px; }
+    .stat-card .hint { font-size: 12px; color: var(--muted); }
+
+    /* Surface */
+    .surface { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); overflow: hidden; margin-bottom: 20px; }
+    .surface-header { padding: 14px 18px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .surface-header h3 { font-size: 15px; }
+    .surface-body { padding: 0; max-height: 520px; overflow-y: auto; }
+    .pill { display: inline-flex; align-items: center; min-height: 24px; border-radius: 6px; padding: 0 8px; background: var(--brand-soft); color: var(--brand-dark); font-size: 11px; font-weight: 700; white-space: nowrap; }
+    .pill-green { background: var(--green-soft); color: var(--green); }
+    .pill-amber { background: var(--amber-soft); color: var(--amber); }
+    .pill-red { background: var(--red-soft); color: var(--red); }
+
+    /* Buttons */
+    .btn { min-height: 36px; border-radius: 8px; padding: 0 14px; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; white-space: nowrap; }
+    .btn-primary { background: var(--brand); color: #fff; }
+    .btn-primary:hover { background: var(--brand-dark); }
+    .btn-ghost { background: #fff; color: #344054; border: 1px solid var(--line); }
+    .btn-ghost:hover { background: #f8fafc; }
+    .btn-sm { min-height: 28px; padding: 0 10px; font-size: 12px; border-radius: 6px; }
+    .btn-danger { background: var(--red); color: #fff; }
+    .btn-danger:hover { background: #a8281f; }
+    .btn-success { background: var(--green); color: #fff; }
+
+    /* Forms */
+    .form-row { display: grid; grid-template-columns: auto 1fr auto; gap: 12px; align-items: end; padding: 16px 18px; }
+    .form-row label { font-size: 12px; font-weight: 700; color: #344054; }
+    .form-row input, .form-row select { height: 36px; border: 1px solid #cbd5df; border-radius: 6px; padding: 0 10px; font-size: 13px; outline: none; width: 100%; }
+    .form-row input:focus, .form-row select:focus { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(23,105,224,0.13); }
+
+    /* Modal */
+    .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.5); display: none; align-items: center; justify-content: center; z-index: 100; }
+    .modal-overlay.show { display: flex; }
+    .modal { background: #fff; border-radius: 12px; padding: 24px; max-width: 480px; width: 90%; box-shadow: 0 24px 48px rgba(0,0,0,0.2); }
+    .modal h3 { margin-bottom: 16px; }
+    .modal .field { margin-bottom: 12px; }
+    .modal label { display: block; font-size: 12px; font-weight: 700; margin-bottom: 4px; color: #344054; }
+    .modal input, .modal select, .modal textarea { width: 100%; height: 38px; border: 1px solid #cbd5df; border-radius: 6px; padding: 0 10px; font-size: 13px; outline: none; }
+    .modal textarea { height: 80px; padding: 8px 10px; resize: vertical; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+
+    /* Toast */
+    .toast { position: fixed; right: 22px; bottom: 22px; max-width: 360px; padding: 12px 14px; border-radius: 8px; background: #101828; color: #fff; box-shadow: var(--shadow); transform: translateY(20px); opacity: 0; pointer-events: none; transition: .18s ease; font-size: 13px; }
+    .toast.show { transform: translateY(0); opacity: 1; }
+
+    /* Provider cards */
+    .provider-grid { display: grid; gap: 14px; padding: 18px; }
+    .provider-card { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+    .provider-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; background: #fbfcfe; border-bottom: 1px solid var(--line); }
+    .provider-head strong { font-size: 14px; }
+    .provider-head span { font-size: 11px; color: var(--muted); }
+    .provider-body { padding: 14px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .provider-body .full { grid-column: 1 / -1; }
+    .provider-body label { font-size: 11px; font-weight: 700; color: #344054; margin-bottom: 2px; display: block; }
+    .provider-body input, .provider-body select { width: 100%; height: 34px; border: 1px solid #cbd5df; border-radius: 6px; padding: 0 8px; font-size: 12px; outline: none; }
+    .provider-body textarea { min-height: 60px; padding: 6px 8px; font-size: 12px; }
+    .provider-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px; }
+    .switch { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: #344054; }
+    .switch input { width: 16px; height: 16px; }
+
+    /* Empty state */
+    .empty { text-align: center; padding: 40px; color: var(--muted); }
+    .empty strong { display: block; color: #344054; margin-bottom: 4px; }
+
+    @media (max-width: 900px) {
+      .layout { grid-template-columns: 1fr; }
+      .sidebar { position: sticky; top: 0; z-index: 2; padding: 12px; flex-direction: row; flex-wrap: wrap; }
+      .sidebar-brand { border-bottom: none; margin-bottom: 0; padding-bottom: 0; }
+      .nav { display: flex; flex-wrap: wrap; gap: 4px; }
+      .stats-grid { grid-template-columns: 1fr 1fr; }
+    }
+  </style>
+</head>
+<body>
+
+<div class="layout">
+  <aside class="sidebar">
+    <div class="sidebar-brand">
+      <div class="sidebar-mark">A</div>
+      <div>
+        <h1>管理后台</h1>
+        <p>AI 角色生成平台</p>
+      </div>
+    </div>
+    <nav class="nav">
+      <button class="nav-item active" data-page="dashboard" type="button"><span class="nav-icon">D</span> 仪表盘</button>
+      <button class="nav-item" data-page="users" type="button"><span class="nav-icon">U</span> 用户管理</button>
+      <button class="nav-item" data-page="providers" type="button"><span class="nav-icon">P</span> 供应商配置</button>
+      <button class="nav-item" data-page="credits" type="button"><span class="nav-icon">$</span> 积分与财务</button>
+      <button class="nav-item" data-page="logs" type="button"><span class="nav-icon">L</span> 审计日志</button>
+    </nav>
+    <div class="sidebar-footer">
+      <a href="/">← 返回前台</a>
+    </div>
+  </aside>
+
+  <div class="main">
+
+    <!-- ═══ DASHBOARD ═══ -->
+    <section class="page active" id="page-dashboard">
+      <div class="page-header">
+        <h2>仪表盘</h2>
+        <p>平台运营概览</p>
+      </div>
+      <div class="stats-grid" id="dashboard-stats"></div>
+      <div class="surface">
+        <div class="surface-header"><h3>最近注册用户</h3></div>
+        <div class="surface-body"><table id="recent-users-table"><thead><tr><th>邮箱</th><th>名称</th><th>积分</th><th>状态</th><th>注册时间</th></tr></thead><tbody></tbody></table></div>
+      </div>
+    </section>
+
+    <!-- ═══ USERS ═══ -->
+    <section class="page" id="page-users">
+      <div class="page-header">
+        <h2>用户管理</h2>
+        <p>查看和管理平台用户</p>
+      </div>
+      <div class="surface">
+        <div class="surface-header">
+          <h3>用户列表</h3>
+          <div style="display:flex;gap:8px;">
+            <input id="user-search" type="text" placeholder="搜索邮箱或名称..." style="height:34px;border:1px solid #cbd5df;border-radius:6px;padding:0 10px;font-size:13px;outline:none;width:220px;" />
+            <button class="btn btn-ghost btn-sm" id="btn-refresh-users" type="button">刷新</button>
+          </div>
+        </div>
+        <div class="surface-body">
+          <table id="users-table">
+            <thead><tr><th>邮箱</th><th>名称</th><th>角色</th><th>积分</th><th>状态</th><th>注册时间</th><th>最后登录</th><th>操作</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ═══ PROVIDERS ═══ -->
+    <section class="page" id="page-providers">
+      <div class="page-header">
+        <h2>供应商配置</h2>
+        <p>配置平台的模型供应商 API Key 和参数。用户生成时使用平台配置的供应商。</p>
+      </div>
+      <div class="provider-grid" id="provider-grid"></div>
+    </section>
+
+    <!-- ═══ CREDITS ═══ -->
+    <section class="page" id="page-credits">
+      <div class="page-header">
+        <h2>积分与财务</h2>
+        <p>平台积分和消费统计</p>
+      </div>
+      <div class="stats-grid" id="credits-stats"></div>
+      <div class="surface">
+        <div class="surface-header"><h3>本周消费汇总</h3></div>
+        <div class="surface-body"><table id="weekly-summary-table"><thead><tr><th>类型</th><th>笔数</th><th>总金额</th></tr></thead><tbody></tbody></table></div>
+      </div>
+    </section>
+
+    <!-- ═══ LOGS ═══ -->
+    <section class="page" id="page-logs">
+      <div class="page-header">
+        <h2>审计日志</h2>
+        <p>平台操作记录</p>
+      </div>
+      <div class="surface">
+        <div class="surface-header">
+          <h3>日志列表</h3>
+          <button class="btn btn-ghost btn-sm" id="btn-refresh-logs" type="button">刷新</button>
+        </div>
+        <div class="surface-body">
+          <table id="logs-table">
+            <thead><tr><th>时间</th><th>用户</th><th>操作</th><th>IP</th><th>详情</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+  </div>
+</div>
+
+<!-- ═══ ADD CREDITS MODAL ═══ -->
+<div class="modal-overlay" id="modal-add-credits">
+  <div class="modal">
+    <h3>充值积分</h3>
+    <div class="field">
+      <label>用户</label>
+      <input id="modal-credits-user" type="text" disabled />
+    </div>
+    <div class="field">
+      <label>充值数量</label>
+      <input id="modal-credits-amount" type="number" min="1" value="100" />
+    </div>
+    <div class="field">
+      <label>说明</label>
+      <input id="modal-credits-desc" type="text" placeholder="管理员手动充值" />
+    </div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" type="button" onclick="closeModal('modal-add-credits')">取消</button>
+      <button class="btn btn-primary" id="btn-confirm-credits" type="button">确认充值</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(function () {
+  const API = window.location.protocol === "file:" ? "http://localhost:5178" : "";
+  const TOKEN_KEY = "ai-platform-token";
+
+  let currentUser = null;
+  let allUsers = [];
+  let creditTargetUserId = null;
+
+  // ═══ BOOT ═══════════════════════════════════════════════════════
+  boot();
+
+  async function boot() {
+    const token = localStorage.getItem(TOKEN_KEY);
+    if (!token) { window.location.href = "/"; return; }
+
+    try {
+      const resp = await apiFetch("/api/auth/profile");
+      if (!resp.ok) throw new Error("not admin");
+      const data = await resp.json();
+      if (data.user.role !== "admin") { window.location.href = "/"; return; }
+      currentUser = data.user;
+    } catch {
+      window.location.href = "/";
+      return;
+    }
+
+    bindNav();
+    loadDashboard();
+  }
+
+  function bindNav() {
+    document.querySelectorAll(".nav-item").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".nav-item").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        document.querySelectorAll(".page").forEach((p) => p.classList.remove("active"));
+        document.getElementById("page-" + btn.dataset.page).classList.add("active");
+        loadPage(btn.dataset.page);
+      });
+    });
+
+    document.getElementById("btn-refresh-users")?.addEventListener("click", loadUsers);
+    document.getElementById("btn-refresh-logs")?.addEventListener("click", loadLogs);
+    document.getElementById("btn-confirm-credits")?.addEventListener("click", confirmAddCredits);
+    document.getElementById("user-search")?.addEventListener("input", filterUsers);
+  }
+
+  function loadPage(page) {
+    switch (page) {
+      case "dashboard": loadDashboard(); break;
+      case "users": loadUsers(); break;
+      case "providers": loadProviders(); break;
+      case "credits": loadCredits(); break;
+      case "logs": loadLogs(); break;
+    }
+  }
+
+  // ═══ API ════════════════════════════════════════════════════════
+  async function apiFetch(path, options = {}) {
+    const token = localStorage.getItem(TOKEN_KEY);
+    const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    return fetch(`${API}${path}`, { ...options, headers });
+  }
+
+  // ═══ DASHBOARD ══════════════════════════════════════════════════
+  async function loadDashboard() {
+    try {
+      const [usersResp, creditsResp] = await Promise.all([apiFetch("/api/admin/users?limit=5"), apiFetch("/api/admin/credits/overview")]);
+      const usersData = await usersResp.json();
+      const creditsData = await creditsResp.json();
+
+      const s = creditsData.stats || {};
+      document.getElementById("dashboard-stats").innerHTML = `
+        <div class="stat-card"><div class="label">总用户数</div><div class="value">${s.total_users || 0}</div><div class="hint">活跃用户</div></div>
+        <div class="stat-card"><div class="label">流通积分</div><div class="value">${s.total_credits_outstanding || 0}</div><div class="hint">用户持有总额</div></div>
+        <div class="stat-card"><div class="label">平均积分</div><div class="value">${Math.round(s.avg_credits || 0)}</div><div class="hint">每用户平均</div></div>
+        <div class="stat-card"><div class="label">低余额用户</div><div class="value">${s.low_balance_users || 0}</div><div class="hint">余额低于 10</div></div>
+      `;
+
+      const tbody = document.querySelector("#recent-users-table tbody");
+      tbody.innerHTML = (usersData.users || []).map((u) => `<tr><td>${esc(u.email)}</td><td>${esc(u.display_name)}</td><td>${u.credits}</td><td><span class="pill ${u.status === 'active' ? 'pill-green' : 'pill-red'}">${u.status === 'active' ? '正常' : '停用'}</span></td><td>${fmtTime(u.created_at)}</td></tr>`).join("");
+    } catch (err) { showToast("加载仪表盘失败: " + err.message); }
+  }
+
+  // ═══ USERS ══════════════════════════════════════════════════════
+  async function loadUsers() {
+    try {
+      const resp = await apiFetch("/api/admin/users?limit=200");
+      const data = await resp.json();
+      allUsers = data.users || [];
+      renderUsers(allUsers);
+    } catch (err) { showToast("加载用户失败: " + err.message); }
+  }
+
+  function renderUsers(users) {
+    const tbody = document.querySelector("#users-table tbody");
+    tbody.innerHTML = users.map((u) => `<tr>
+      <td>${esc(u.email)}</td>
+      <td>${esc(u.display_name)}</td>
+      <td><span class="pill">${u.role === 'admin' ? '管理员' : '用户'}</span></td>
+      <td><strong>${u.credits}</strong></td>
+      <td><span class="pill ${u.status === 'active' ? 'pill-green' : 'pill-red'}">${u.status === 'active' ? '正常' : '停用'}</span></td>
+      <td>${fmtTime(u.created_at)}</td>
+      <td>${fmtTime(u.last_login_at)}</td>
+      <td style="white-space:nowrap;">
+        <button class="btn btn-ghost btn-sm" data-add-credits="${u.id}" data-email="${esc(u.email)}" data-name="${esc(u.display_name)}">充值</button>
+        <button class="btn btn-sm ${u.status === 'active' ? 'btn-danger' : 'btn-success'}" data-toggle-status="${u.id}" data-status="${u.status}">${u.status === 'active' ? '停用' : '启用'}</button>
+      </td>
+    </tr>`).join("");
+
+    tbody.querySelectorAll("[data-add-credits]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        creditTargetUserId = btn.dataset.addCredits;
+        document.getElementById("modal-credits-user").value = btn.dataset.email;
+        document.getElementById("modal-credits-amount").value = 100;
+        document.getElementById("modal-credits-desc").value = "管理员手动充值";
+        openModal("modal-add-credits");
+      });
+    });
+
+    tbody.querySelectorAll("[data-toggle-status]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const userId = btn.dataset.toggleStatus;
+        const current = btn.dataset.status;
+        const next = current === "active" ? "suspended" : "active";
+        const label = next === "suspended" ? "停用" : "启用";
+        if (!confirm(`确认${label}该用户？`)) return;
+        try {
+          const resp = await apiFetch(`/api/admin/users/${userId}/status`, { method: "PUT", body: JSON.stringify({ status: next }) });
+          if (!resp.ok) throw new Error("操作失败");
+          showToast(`已${label}用户`);
+          loadUsers();
+        } catch (err) { showToast(err.message); }
+      });
+    });
+  }
+
+  function filterUsers() {
+    const q = document.getElementById("user-search").value.toLowerCase();
+    const filtered = allUsers.filter((u) => u.email.toLowerCase().includes(q) || (u.display_name || "").toLowerCase().includes(q));
+    renderUsers(filtered);
+  }
+
+  async function confirmAddCredits() {
+    if (!creditTargetUserId) return;
+    const amount = parseInt(document.getElementById("modal-credits-amount").value, 10);
+    const desc = document.getElementById("modal-credits-desc").value.trim();
+    if (!amount || amount <= 0) return showToast("请输入有效的充值数量");
+
+    try {
+      const resp = await apiFetch(`/api/admin/users/${creditTargetUserId}/credits`, { method: "POST", body: JSON.stringify({ amount, description: desc }) });
+      if (!resp.ok) { const d = await resp.json(); throw new Error(d.error || "充值失败"); }
+      showToast(`成功充值 ${amount} 积分`);
+      closeModal("modal-add-credits");
+      loadUsers();
+    } catch (err) { showToast(err.message); }
+  }
+
+  // ═══ PROVIDERS ══════════════════════════════════════════════════
+  async function loadProviders() {
+    try {
+      const resp = await apiFetch("/api/admin/providers");
+      const data = await resp.json();
+      const grid = document.getElementById("provider-grid");
+      grid.innerHTML = (data.providers || []).map((p) => `
+        <div class="provider-card" data-provider-id="${p.id}">
+          <div class="provider-head">
+            <div><strong>${esc(p.name)}</strong><br><span>${p.category} · ${p.request_mode} · ${p.has_api_key ? '密钥已配置' : '未配置密钥'}</span></div>
+            <label class="switch"><input type="checkbox" data-field="enabled" ${p.enabled ? "checked" : ""} /> 启用</label>
+          </div>
+          <div class="provider-body">
+            <div class="full"><label>Endpoint</label><input data-field="endpoint" value="${esc(p.endpoint)}" /></div>
+            <div><label>API Key</label><input data-field="api_key" type="password" placeholder="${p.has_api_key ? '留空保持已有' : '输入 API Key'}" /></div>
+            <div><label>认证方式</label><select data-field="auth_type">
+              <option value="bearer" ${p.auth_type==='bearer'?'selected':''}>Bearer</option>
+              <option value="x-api-key" ${p.auth_type==='x-api-key'?'selected':''}>x-api-key</option>
+              <option value="x-goog-api-key" ${p.auth_type==='x-goog-api-key'?'selected':''}>x-goog-api-key</option>
+              <option value="tc3-hmac-sha256" ${p.auth_type==='tc3-hmac-sha256'?'selected':''}>TC3-HMAC-SHA256</option>
+              <option value="none" ${p.auth_type==='none'?'selected':''}>无认证</option>
+            </select></div>
+            <div><label>模型名</label><input data-field="model" value="${esc(p.model)}" /></div>
+            <div><label>每次消耗积分</label><input data-field="cost_per_call" type="number" min="0" value="${p.cost_per_call}" /></div>
+            <div><label>SecretId</label><input data-field="secret_id" type="password" placeholder="${p.has_secret_key?'留空保持已有':'腾讯云 SecretId'}" /></div>
+            <div><label>SecretKey</label><input data-field="secret_key" type="password" placeholder="${p.has_secret_key?'留空保持已有':'腾讯云 SecretKey'}" /></div>
+            <div class="provider-actions">
+              <button class="btn btn-ghost btn-sm" data-action="test" type="button">测试连接</button>
+              <button class="btn btn-primary btn-sm" data-action="save" type="button">保存</button>
+            </div>
+          </div>
+        </div>
+      `).join("");
+
+      grid.querySelectorAll("[data-action='save']").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const card = btn.closest(".provider-card");
+          const id = card.dataset.providerId;
+          const payload = { id };
+          card.querySelectorAll("[data-field]").forEach((input) => { payload[input.dataset.field] = input.type === "checkbox" ? input.checked : input.value; });
+          btn.textContent = "保存中..."; btn.disabled = true;
+          try {
+            const resp = await apiFetch(`/api/admin/providers/${id}`, { method: "PUT", body: JSON.stringify(payload) });
+            if (!resp.ok) throw new Error("保存失败");
+            showToast(`${id} 配置已保存`);
+            loadProviders();
+          } catch (err) { showToast(err.message); }
+          finally { btn.textContent = "保存"; btn.disabled = false; }
+        });
+      });
+
+      grid.querySelectorAll("[data-action='test']").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const card = btn.closest(".provider-card");
+          const id = card.dataset.providerId;
+          btn.textContent = "测试中..."; btn.disabled = true;
+          try {
+            const resp = await apiFetch(`/api/admin/providers/${id}/test`, { method: "POST" });
+            const data = await resp.json();
+            showToast(data.success ? `连接成功: ${data.message}` : `连接失败: ${data.message}`);
+          } catch (err) { showToast("测试失败: " + err.message); }
+          finally { btn.textContent = "测试连接"; btn.disabled = false; }
+        });
+      });
+    } catch (err) { showToast("加载供应商失败: " + err.message); }
+  }
+
+  // ═══ CREDITS ════════════════════════════════════════════════════
+  async function loadCredits() {
+    try {
+      const resp = await apiFetch("/api/admin/credits/overview");
+      const data = await resp.json();
+      const s = data.stats || {};
+      document.getElementById("credits-stats").innerHTML = `
+        <div class="stat-card"><div class="label">流通积分</div><div class="value">${s.total_credits_outstanding || 0}</div></div>
+        <div class="stat-card"><div class="label">总用户</div><div class="value">${s.total_users || 0}</div></div>
+        <div class="stat-card"><div class="label">平均余额</div><div class="value">${Math.round(s.avg_credits || 0)}</div></div>
+        <div class="stat-card"><div class="label">低余额用户</div><div class="value">${s.low_balance_users || 0}</div></div>
+      `;
+      const tbody = document.querySelector("#weekly-summary-table tbody");
+      tbody.innerHTML = (data.recentTransactions || []).map((t) => `<tr><td>${{charge:'充值',consume:'消费',refund:'退款',bonus:'赠送'}[t.type]||t.type}</td><td>${t.count}</td><td>${t.total_amount}</td></tr>`).join("");
+    } catch (err) { showToast("加载财务失败: " + err.message); }
+  }
+
+  // ═══ LOGS ═══════════════════════════════════════════════════════
+  async function loadLogs() {
+    try {
+      const resp = await apiFetch("/api/admin/audit-logs?limit=100");
+      const data = await resp.json();
+      const tbody = document.querySelector("#logs-table tbody");
+      tbody.innerHTML = (data.logs || []).map((l) => `<tr><td>${fmtTime(l.created_at)}</td><td>${esc(l.user_id?.slice(0,8) || '-')}</td><td><span class="pill">${esc(l.action)}</span></td><td>${esc(l.ip)}</td><td style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(l.detail)}">${esc(l.detail?.slice(0, 100))}</td></tr>`).join("");
+    } catch (err) { showToast("加载日志失败: " + err.message); }
+  }
+
+  // ═══ HELPERS ════════════════════════════════════════════════════
+  function esc(v) { return String(v || "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"); }
+  function fmtTime(t) { if (!t) return '-'; return t.replace('T',' ').replace(/\.\d+Z?$/,''); }
+  function showToast(msg) { const el = document.getElementById("toast"); el.textContent = msg; el.classList.add("show"); clearTimeout(showToast._t); showToast._t = setTimeout(() => el.classList.remove("show"), 3000); }
+  function openModal(id) { document.getElementById(id).classList.add("show"); }
+  function closeModal(id) { document.getElementById(id).classList.remove("show"); }
+  window.closeModal = closeModal;
+})();
+</script>
+</body>
+</html>

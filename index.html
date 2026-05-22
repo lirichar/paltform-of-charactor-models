@@ -7,7 +7,60 @@
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <div class="app-shell">
+
+  <!-- ═══════════════════════════════════════════════════════════════ -->
+  <!-- AUTH PAGE -->
+  <!-- ═══════════════════════════════════════════════════════════════ -->
+  <div id="auth-page" class="auth-page">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-mark">AI</div>
+        <div>
+          <h1>角色生成平台</h1>
+          <p>图片、视频、3D 模型资产工作台</p>
+        </div>
+      </div>
+
+      <!-- Login form -->
+      <form id="login-form" class="auth-form">
+        <h2>登录</h2>
+        <div class="field">
+          <label for="login-email">邮箱</label>
+          <input id="login-email" type="email" placeholder="your@email.com" required />
+        </div>
+        <div class="field">
+          <label for="login-password">密码</label>
+          <input id="login-password" type="password" placeholder="至少 6 位" required />
+        </div>
+        <button class="primary-button auth-submit" type="submit">登录</button>
+        <p class="auth-switch">还没有账号？<a href="#" id="show-register">立即注册</a></p>
+      </form>
+
+      <!-- Register form -->
+      <form id="register-form" class="auth-form" style="display:none">
+        <h2>注册</h2>
+        <div class="field">
+          <label for="register-name">显示名称</label>
+          <input id="register-name" type="text" placeholder="你的名称（可选）" />
+        </div>
+        <div class="field">
+          <label for="register-email">邮箱</label>
+          <input id="register-email" type="email" placeholder="your@email.com" required />
+        </div>
+        <div class="field">
+          <label for="register-password">密码</label>
+          <input id="register-password" type="password" placeholder="至少 6 位" required />
+        </div>
+        <button class="primary-button auth-submit" type="submit">注册（赠送 10 积分）</button>
+        <p class="auth-switch">已有账号？<a href="#" id="show-login">去登录</a></p>
+      </form>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════════════ -->
+  <!-- MAIN APP -->
+  <!-- ═══════════════════════════════════════════════════════════════ -->
+  <div class="app-shell" id="app-shell" style="display:none">
     <aside class="sidebar">
       <div class="brand">
         <div class="brand-mark">AI</div>
@@ -34,30 +87,36 @@
           <span class="nav-icon">A</span>
           <span>资产库</span>
         </button>
-        <button class="nav-item" data-page="settings" type="button">
-          <span class="nav-icon">S</span>
-          <span>模型配置</span>
+        <button class="nav-item" data-page="credits" type="button">
+          <span class="nav-icon">$</span>
+          <span>积分与账单</span>
         </button>
+        <a class="nav-item" id="admin-nav-link" href="/admin.html" style="display:none;text-decoration:none;">
+          <span class="nav-icon">⚙</span>
+          <span>管理后台</span>
+        </a>
       </nav>
 
       <div class="sidebar-card">
-        <span class="eyebrow">当前状态</span>
+        <span class="eyebrow">账户</span>
+        <strong id="user-info">加载中...</strong>
         <strong id="sidebarAssetCount">0 个资产</strong>
-        <p>生成完成的图片、视频和模型会自动进入资产库。</p>
+        <button class="ghost-button sidebar-logout" id="logout-btn" type="button">退出登录</button>
+        <a href="/admin.html" id="admin-link" style="display:none;margin-top:8px;font-size:12px;color:var(--brand);">管理后台 →</a>
       </div>
     </aside>
 
     <main class="workspace">
+      <!-- ─── Step 1: Pose Image ─────────────────────────────────── -->
       <section class="page active" id="page-pose">
         <header class="page-header">
           <div>
-            <span class="eyebrow">Step 1</span>
+            <span class="eyebrow">Step 1 · 1 积分</span>
             <h2>角色姿势图片生成</h2>
             <p>上传单视角或多视角角色图，选择姿势和图片模型，生成指定姿势的角色图片。</p>
           </div>
           <button class="ghost-button" id="loadDemoPose" type="button">载入示例输入</button>
         </header>
-
         <div class="work-grid">
           <section class="surface">
             <div class="surface-header">
@@ -74,7 +133,6 @@
                 </div>
                 <div class="thumb-grid" id="poseThumbs"></div>
               </div>
-
               <div class="field">
                 <label for="poseViewMode">视角输入</label>
                 <select id="poseViewMode">
@@ -83,7 +141,6 @@
                   <option value="auto">自动识别</option>
                 </select>
               </div>
-
               <div class="field">
                 <label for="poseProvider">图片生成接口</label>
                 <select id="poseProvider">
@@ -92,7 +149,6 @@
                   <option value="nanobanana">Nano Banana</option>
                 </select>
               </div>
-
               <div class="field full">
                 <label>姿势</label>
                 <div class="option-grid" id="poseOptions">
@@ -103,19 +159,16 @@
                   <button class="option" data-value="custom" type="button">自定义姿势</button>
                 </div>
               </div>
-
               <div class="field full">
                 <label for="posePrompt">补充提示词</label>
                 <textarea id="posePrompt" placeholder="例如：保持角色身份、服装细节和面部一致，正面全身，干净背景。"></textarea>
               </div>
             </div>
-
             <div class="action-row">
               <button class="secondary-button" id="clearPose" type="button">清空</button>
-              <button class="primary-button" id="generatePose" type="button">生成姿势图片</button>
+              <button class="primary-button" id="generatePose" type="button">生成姿势图片（1 积分）</button>
             </div>
           </section>
-
           <aside class="surface">
             <div class="surface-header">
               <h3>结果</h3>
@@ -131,16 +184,16 @@
         </div>
       </section>
 
+      <!-- ─── Step 2: Video ──────────────────────────────────────── -->
       <section class="page" id="page-video">
         <header class="page-header">
           <div>
-            <span class="eyebrow">Step 2</span>
+            <span class="eyebrow">Step 2 · 5 积分</span>
             <h2>Seedance 视频生成</h2>
             <p>选择或上传第一步结果图片，填写镜头提示词，生成角色动态视频。</p>
           </div>
           <button class="ghost-button" data-open-assets="image" type="button">从资产库选择</button>
         </header>
-
         <div class="work-grid">
           <section class="surface">
             <div class="surface-header">
@@ -157,7 +210,6 @@
                 </div>
                 <div class="thumb-grid" id="videoThumbs"></div>
               </div>
-
               <div class="field">
                 <label for="videoRatio">画面比例</label>
                 <select id="videoRatio">
@@ -166,7 +218,6 @@
                   <option value="1:1">1:1 方形</option>
                 </select>
               </div>
-
               <div class="field">
                 <label for="videoDuration">视频时长</label>
                 <select id="videoDuration">
@@ -175,7 +226,6 @@
                   <option value="15">15 秒</option>
                 </select>
               </div>
-
               <div class="field">
                 <label for="videoMotion">运动强度</label>
                 <select id="videoMotion">
@@ -184,7 +234,6 @@
                   <option value="strong">强动作</option>
                 </select>
               </div>
-
               <div class="field">
                 <label for="videoCamera">镜头</label>
                 <select id="videoCamera">
@@ -194,17 +243,15 @@
                   <option value="tracking">跟拍</option>
                 </select>
               </div>
-
               <div class="field full">
                 <label for="videoPrompt">视频提示词</label>
                 <textarea id="videoPrompt" placeholder="例如：角色向镜头走来，镜头轻微推进，动作自然，保持身份一致。"></textarea>
               </div>
             </div>
             <div class="action-row">
-              <button class="primary-button" id="generateVideo" type="button">生成视频</button>
+              <button class="primary-button" id="generateVideo" type="button">生成视频（5 积分）</button>
             </div>
           </section>
-
           <aside class="surface">
             <div class="surface-header">
               <h3>视频预览</h3>
@@ -220,16 +267,16 @@
         </div>
       </section>
 
+      <!-- ─── Step 3: 3D Model ───────────────────────────────────── -->
       <section class="page" id="page-model">
         <header class="page-header">
           <div>
-            <span class="eyebrow">Step 3</span>
+            <span class="eyebrow">Step 3 · 10 积分</span>
             <h2>多视角与 3D 模型生成</h2>
             <p>上传姿势图，先补齐角色多视角，再调用腾讯混元生成模型文件。</p>
           </div>
           <button class="ghost-button" data-open-assets="image" type="button">从资产库选择</button>
         </header>
-
         <div class="work-grid">
           <section class="surface">
             <div class="surface-header">
@@ -246,7 +293,6 @@
                 </div>
                 <div class="thumb-grid" id="modelThumbs"></div>
               </div>
-
               <div class="field">
                 <label for="modelProvider">多视角生成接口</label>
                 <select id="modelProvider">
@@ -255,7 +301,6 @@
                   <option value="nanobanana">Nano Banana</option>
                 </select>
               </div>
-
               <div class="field">
                 <label for="modelFormat">模型格式</label>
                 <select id="modelFormat">
@@ -264,7 +309,6 @@
                   <option value="obj">OBJ</option>
                 </select>
               </div>
-
               <div class="field">
                 <label for="modelQuality">模型质量</label>
                 <select id="modelQuality">
@@ -273,7 +317,6 @@
                   <option value="high">高精度</option>
                 </select>
               </div>
-
               <div class="field">
                 <label for="modelTexture">贴图</label>
                 <select id="modelTexture">
@@ -282,17 +325,15 @@
                   <option value="none">不生成贴图</option>
                 </select>
               </div>
-
               <div class="field full">
                 <label for="modelPrompt">模型备注</label>
                 <textarea id="modelPrompt" placeholder="例如：保留服饰层次，适合游戏引擎预览，输出低面数版本。"></textarea>
               </div>
             </div>
             <div class="action-row">
-              <button class="primary-button" id="generateModel" type="button">生成 3D 模型</button>
+              <button class="primary-button" id="generateModel" type="button">生成 3D 模型（10 积分）</button>
             </div>
           </section>
-
           <aside class="surface">
             <div class="surface-header">
               <h3>任务链路</h3>
@@ -303,11 +344,12 @@
         </div>
       </section>
 
+      <!-- ─── Assets ─────────────────────────────────────────────── -->
       <section class="page" id="page-assets">
         <header class="page-header">
           <div>
             <span class="eyebrow">Assets</span>
-            <h2>用户资产库</h2>
+            <h2>我的资产库</h2>
             <p>集中管理生成结果，可按图片、视频、模型筛选，并作为后续流程输入。</p>
           </div>
           <div class="header-actions">
@@ -317,10 +359,8 @@
               <option value="video">视频</option>
               <option value="model">模型</option>
             </select>
-            <button class="ghost-button" id="createDemoAssets" type="button">添加示例资产</button>
           </div>
         </header>
-
         <section class="surface">
           <div class="surface-header">
             <h3>资产列表</h3>
@@ -330,29 +370,94 @@
         </section>
       </section>
 
-      <section class="page" id="page-settings">
+      <!-- ─── Credits ────────────────────────────────────────────── -->
+      <section class="page" id="page-credits">
         <header class="page-header">
           <div>
-            <span class="eyebrow">Settings</span>
-            <h2>模型 API 配置</h2>
-            <p>配置豆包、GPT Image、Nano Banana、Seedance 和腾讯混元的 API 地址与密钥。启用后生成任务会优先调用真实接口。</p>
+            <span class="eyebrow">Credits</span>
+            <h2>积分与账单</h2>
+            <p>查看积分余额、消费记录和充值套餐。</p>
           </div>
-          <button class="ghost-button" id="refreshProviderConfigs" type="button">刷新配置</button>
         </header>
 
-        <section class="surface">
-          <div class="surface-header">
-            <h3>供应商配置</h3>
-            <span class="pill" id="providerConfigSummary">未加载</span>
-          </div>
-          <div class="provider-config-grid" id="providerConfigGrid"></div>
-        </section>
+        <div class="credits-grid">
+          <section class="surface">
+            <div class="surface-header">
+              <h3>当前余额</h3>
+            </div>
+            <div class="credits-balance">
+              <strong id="credits-balance-number">--</strong>
+              <span>积分</span>
+            </div>
+          </section>
+
+          <section class="surface">
+            <div class="surface-header">
+              <h3>定价</h3>
+            </div>
+            <div class="pricing-cards">
+              <div class="pricing-card">
+                <strong>姿势图片</strong>
+                <span class="pricing-amount">1 积分</span>
+              </div>
+              <div class="pricing-card">
+                <strong>Seedance 视频</strong>
+                <span class="pricing-amount">5 积分</span>
+              </div>
+              <div class="pricing-card">
+                <strong>3D 模型</strong>
+                <span class="pricing-amount">10 积分</span>
+              </div>
+            </div>
+          </section>
+
+          <section class="surface">
+            <div class="surface-header">
+              <h3>充值套餐</h3>
+              <span class="pill">即将上线</span>
+            </div>
+            <div class="pricing-cards">
+              <div class="pricing-card">
+                <strong>免费体验</strong>
+                <span class="pricing-amount">10 积分</span>
+                <span>注册即赠</span>
+              </div>
+              <div class="pricing-card pricing-card-popular">
+                <strong>月卡</strong>
+                <span class="pricing-amount">¥29 / 500 积分</span>
+                <span>30 天有效</span>
+              </div>
+              <div class="pricing-card">
+                <strong>季卡</strong>
+                <span class="pricing-amount">¥79 / 1500 积分</span>
+                <span>90 天有效</span>
+              </div>
+              <div class="pricing-card">
+                <strong>年卡</strong>
+                <span class="pricing-amount">¥299 / 7000 积分</span>
+                <span>365 天有效</span>
+              </div>
+            </div>
+          </section>
+
+          <section class="surface full-width">
+            <div class="surface-header">
+              <h3>消费记录</h3>
+            </div>
+            <div id="credit-history">
+              <div class="empty-state">
+                <strong>加载中...</strong>
+              </div>
+            </div>
+          </section>
+        </div>
       </section>
     </main>
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+  <script type="module" src="https://ajax.googleapis.com/ajax/libs/model-viewer/3.5.0/model-viewer.min.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

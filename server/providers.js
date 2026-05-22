@@ -1,5 +1,7 @@
 const crypto = require("node:crypto");
 const storage = require("./storage");
+const jobs = require("./jobs");
+const { signTc3 } = require("./tc3-signer");
 
 const providerCatalog = [
   {
@@ -65,6 +67,8 @@ const viewModeLabels = {
   auto: "自动识别"
 };
 
+// ─── Provider config CRUD ───────────────────────────────────────────
+
 async function listProviderConfigs({ exposeSecrets = false } = {}) {
   const saved = await storage.readProviderConfigs();
   return providerCatalog.map((item) => {
@@ -75,6 +79,8 @@ async function listProviderConfigs({ exposeSecrets = false } = {}) {
       requestMode: item.requestMode,
       authType: item.requestMode === "gemini-image" ? "x-goog-api-key" : "bearer",
       apiKey: "",
+      secretId: "",
+      secretKey: "",
       model: item.defaultModel,
       responseAssetUrlPath: defaultResponseAssetUrlPath(item.requestMode),
       extraHeaders: {},
@@ -107,10 +113,24 @@ async function updateProviderConfig(providerId, input) {
     extraHeaders: normalizeExtraHeaders(input.extraHeaders)
   };
 
+  // Handle API key
   if (typeof input.apiKey === "string" && input.apiKey.trim()) {
     next.apiKey = input.apiKey.trim();
   } else if (current.apiKey) {
     next.apiKey = current.apiKey;
+  }
+
+  // Handle Tencent Cloud SecretId/SecretKey (for TC3 signing)
+  if (typeof input.secretId === "string" && input.secretId.trim()) {
+    next.secretId = input.secretId.trim();
+  } else if (current.secretId) {
+    next.secretId = current.secretId;
+  }
+
+  if (typeof input.secretKey === "string" && input.secretKey.trim()) {
+    next.secretKey = input.secretKey.trim();
+  } else if (current.secretKey) {
+    next.secretKey = current.secretKey;
   }
 
   saved[providerId] = next;
@@ -118,11 +138,119 @@ async function updateProviderConfig(providerId, input) {
   return redactProviderConfig({ ...catalogItem, ...next });
 }
 
-async function generatePoseImage(payload) {
+// ─── Test provider ──────────────────────────────────────────────────
+
+async function testProviderConfig(providerId) {
+  const catalogItem = providerCatalog.find((item) => item.id === providerId);
+  if (!catalogItem) {
+    const error = new Error(`Unknown provider: ${providerId}`);
+    error.statusCode = 404;
+    throw error;
+  }
+
+  const providerConfig = await getEnabledProviderConfig(providerId);
+  if (!providerConfig) {
+    return {
+      success: false,
+      message: `供应商 ${catalogItem.name} 未启用或未配置 endpoint。请先在模型配置页面启用并填写 Endpoint。`
+    };
+  }
+
+  // Build a minimal test payload
+  const testPayload = buildTestPayload(providerConfig);
+  if (!testPayload) {
+    return {
+      success: false,
+      message: `供应商 ${catalogItem.name} 的请求模式 ${providerConfig.requestMode} 不支持测试。请保存配置后用生成任务验证。`
+    };
+  }
+
+  try {
+    const endpoint = providerConfig.endpoint.replace("{model}", encodeURIComponent(providerConfig.model || ""));
+    const headers = buildHeaders(providerConfig);
+
+    const response = await fetch(endpoint, {
+      method: providerConfig.method || "POST",
+      headers,
+      body: providerConfig.method === "GET" ? undefined : JSON.stringify(testPayload),
+      signal: AbortSignal.timeout(15000)
+    });
+
+    if (response.ok) {
+      const text = await response.text();
+      const parsed = parseMaybeJson(text);
+      return {
+        success: true,
+        message: `供应商 ${catalogItem.name} 连接成功（HTTP ${response.status}）。`,
+        preview: truncateForPreview(parsed || text)
+      };
+    }
+
+    const text = await response.text();
+    const parsed = parseMaybeJson(text);
+    return {
+      success: false,
+      message: `供应商 ${catalogItem.name} 返回 HTTP ${response.status}。`,
+      preview: truncateForPreview(parsed || text)
+    };
+  } catch (error) {
+    if (error.name === "TimeoutError") {
+      return {
+        success: false,
+        message: `连接供应商 ${catalogItem.name} 超时（15秒），请检查 Endpoint 和网络。`
+      };
+    }
+    return {
+      success: false,
+      message: `连接供应商 ${catalogItem.name} 失败：${error.message}`
+    };
+  }
+}
+
+function buildTestPayload(providerConfig) {
+  switch (providerConfig.requestMode) {
+    case "openai-image":
+      return { model: providerConfig.model || "gpt-image-1", prompt: "test", size: "256x256" };
+    case "volcengine-seedream-image":
+      return { model: providerConfig.model, prompt: "test", response_format: "url", size: "1K" };
+    case "gemini-image":
+      return {
+        contents: [{ parts: [{ text: "test" }] }],
+        generationConfig: { responseModalities: ["TEXT"] }
+      };
+    case "volcengine-seedance-task":
+      return { model: providerConfig.model, content: [{ type: "text", text: "test" }], duration: 5, ratio: "16:9" };
+    case "tencent-hunyuan3d":
+      // Hunyuan uses TC3 signing which is tested separately
+      return null;
+    default:
+      return { prompt: "test", model: providerConfig.model };
+  }
+}
+
+// ─── Generate functions ─────────────────────────────────────────────
+
+async function generatePoseImage(payload, requestOrigin) {
   const providerConfig = await getEnabledProviderConfig(payload.provider);
 
   if (providerConfig) {
     const providerResult = await callConfiguredProvider(providerConfig, buildProviderPayload("image", payload, providerConfig));
+
+    // If the provider returned base64 data (e.g. Gemini), save it as a file
+    let assetUrl = providerResult.assetUrl;
+    if (!assetUrl && providerResult.base64Data) {
+      const savedAsset = await storage.saveBase64Asset({
+        data: providerResult.base64Data,
+        mimeType: providerResult.base64MimeType || "image/png",
+        title: `${poseLabels[payload.pose] || "自定义"}角色图`,
+        description: `${providerConfig.name} 生成，输入模式：${viewModeLabels[payload.viewMode] || payload.viewMode}。`,
+        tags: [providerConfig.name, viewModeLabels[payload.viewMode] || payload.viewMode, poseLabels[payload.pose] || payload.pose],
+        payload
+      }, requestOrigin);
+      assetUrl = savedAsset.url;
+      providerResult.assetUrl = assetUrl;
+    }
+
     return createAsset({
       type: "image",
       title: `${poseLabels[payload.pose] || "自定义"}角色图`,
@@ -134,7 +262,8 @@ async function generatePoseImage(payload) {
       ],
       payload,
       providerJobId: providerResult.providerJobId,
-      providerResult
+      providerResult,
+      url: assetUrl
     });
   }
 
@@ -142,19 +271,39 @@ async function generatePoseImage(payload) {
   return createMockImageAsset(payload);
 }
 
-async function generateSeedanceVideo(payload) {
+async function generateSeedanceVideo(payload, requestOrigin) {
   const providerConfig = await getEnabledProviderConfig("seedance");
 
   if (providerConfig) {
-    const providerResult = await callConfiguredProvider(providerConfig, buildProviderPayload("video", payload, providerConfig));
+    // Resolve assetUrls from referenced asset IDs
+    const assetUrls = await resolveAssetUrls(payload.assetIds || []);
+    const enrichedPayload = { ...payload, assetUrls };
+
+    const providerResult = await callConfiguredProvider(providerConfig, buildProviderPayload("video", enrichedPayload, providerConfig));
+
+    // Seedance is async: create a job for polling
+    const job = await jobs.createJob({
+      type: "seedance-video",
+      providerJobId: providerResult.providerJobId,
+      providerId: "seedance",
+      payload: enrichedPayload,
+      metadata: {
+        endpoint: providerConfig.endpoint,
+        model: providerConfig.model,
+        requestOrigin: requestOrigin || ""
+      }
+    });
+
     return createAsset({
       type: "video",
       title: "Seedance 角色视频",
-      description: `${payload.ratio}，${payload.duration} 秒，镜头：${payload.camera}，运动：${payload.motion}。`,
+      description: `${payload.ratio}，${payload.duration} 秒，镜头：${payload.camera}，运动：${payload.motion}。任务已提交，正在生成中。`,
       tags: ["Seedance", payload.ratio, `${payload.duration}秒`],
-      payload,
+      payload: enrichedPayload,
       providerJobId: providerResult.providerJobId,
-      providerResult
+      jobId: job.id,
+      providerResult,
+      status: "processing"
     });
   }
 
@@ -165,21 +314,218 @@ async function generateSeedanceVideo(payload) {
     description: `${payload.ratio}，${payload.duration} 秒，镜头：${payload.camera}，运动：${payload.motion}。`,
     tags: ["Seedance", payload.ratio, `${payload.duration}秒`],
     payload,
-    providerJobId: `mock_seedance_${shortId()}`
+    providerJobId: `mock_seedance_${shortId()}`,
+    status: "completed"
   });
 }
 
-async function generateHunyuanModel(payload) {
+async function generateHunyuanModel(payload, requestOrigin) {
   const providerConfig = await getEnabledProviderConfig("hunyuan");
 
   if (providerConfig) {
-    const providerResult = await callConfiguredProvider(providerConfig, buildProviderPayload("model", payload, providerConfig));
-    return createModelAsset(payload, providerResult);
+    // Resolve assetUrls from referenced asset IDs
+    const assetUrls = await resolveAssetUrls(payload.assetIds || []);
+    const enrichedPayload = { ...payload, assetUrls };
+
+    const providerResult = await callConfiguredProvider(providerConfig, buildProviderPayload("model", enrichedPayload, providerConfig));
+
+    // Hunyuan is async: create a job for polling
+    const job = await jobs.createJob({
+      type: "hunyuan-3d",
+      providerJobId: providerResult.providerJobId,
+      providerId: "hunyuan",
+      payload: enrichedPayload,
+      metadata: {
+        endpoint: providerConfig.endpoint,
+        model: providerConfig.model,
+        requestOrigin: requestOrigin || "",
+        format: payload.format || "glb"
+      }
+    });
+
+    return createModelAsset(enrichedPayload, {
+      providerJobId: providerResult.providerJobId,
+      jobId: job.id,
+      status: "processing"
+    });
   }
 
   await delay(640);
-  return createModelAsset(payload, { providerJobId: `mock_hunyuan_${shortId()}` });
+  return createModelAsset(payload, { providerJobId: `mock_hunyuan_${shortId()}`, status: "completed" });
 }
+
+// ─── Job polling ────────────────────────────────────────────────────
+
+async function pollJob(jobId) {
+  const job = await jobs.getJob(jobId);
+  if (!job) {
+    const error = new Error(`Job not found: ${jobId}`);
+    error.statusCode = 404;
+    throw error;
+  }
+
+  if (job.status === jobs.JOB_STATUSES.SUCCEEDED || job.status === jobs.JOB_STATUSES.FAILED) {
+    return { job, asset: null, completed: job.status === jobs.JOB_STATUSES.SUCCEEDED };
+  }
+
+  const providerConfig = await getEnabledProviderConfig(job.providerId);
+  if (!providerConfig) {
+    await jobs.updateJob(jobId, { status: jobs.JOB_STATUSES.FAILED, error: "Provider not configured" });
+    return { job, asset: null, completed: false };
+  }
+
+  // Update poll count
+  await jobs.updateJob(jobId, { pollCount: (job.pollCount || 0) + 1 });
+
+  try {
+    const result = await pollProviderJob(providerConfig, job);
+
+    if (result.completed) {
+      await jobs.updateJob(jobId, {
+        status: jobs.JOB_STATUSES.SUCCEEDED,
+        result: result.providerResult
+      });
+
+      // Create the final asset
+      let assetUrl = result.providerResult.assetUrl;
+
+      if (job.type === "seedance-video" && assetUrl) {
+        return {
+          job: await jobs.getJob(jobId),
+          assetUrl,
+          completed: true
+        };
+      }
+
+      if (job.type === "hunyuan-3d" && assetUrl) {
+        return {
+          job: await jobs.getJob(jobId),
+          assetUrl,
+          completed: true
+        };
+      }
+
+      return { job: await jobs.getJob(jobId), assetUrl, completed: true };
+    }
+
+    return { job: await jobs.getJob(jobId), completed: false };
+  } catch (error) {
+    const maxPolls = 60;
+    if ((job.pollCount || 0) >= maxPolls) {
+      await jobs.updateJob(jobId, { status: jobs.JOB_STATUSES.FAILED, error: error.message });
+      return { job: await jobs.getJob(jobId), completed: false };
+    }
+    return { job: await jobs.getJob(jobId), completed: false };
+  }
+}
+
+async function pollProviderJob(providerConfig, job) {
+  switch (providerConfig.requestMode) {
+    case "volcengine-seedance-task":
+      return pollSeedanceTask(providerConfig, job);
+    case "tencent-hunyuan3d":
+      return pollHunyuanJob(providerConfig, job);
+    default:
+      throw new Error(`Polling not supported for request mode: ${providerConfig.requestMode}`);
+  }
+}
+
+async function pollSeedanceTask(providerConfig, job) {
+  const pollEndpoint = providerConfig.endpoint.replace("/tasks", `/tasks/${job.providerJobId}`);
+  const headers = buildHeaders(providerConfig);
+
+  const response = await fetch(pollEndpoint, { method: "GET", headers, signal: AbortSignal.timeout(15000) });
+  const text = await response.text();
+  const parsed = parseMaybeJson(text);
+
+  if (!response.ok) {
+    const error = new Error(`Seedance poll failed: HTTP ${response.status}`);
+    error.providerResponse = parsed || text;
+    throw error;
+  }
+
+  const status = getPath(parsed, "status");
+  if (status === "succeeded") {
+    const assetUrl = getPath(parsed, "content.0.type") === "video_url"
+      ? getPath(parsed, "content.0.video_url.url")
+      : getPath(parsed, "output.url") || getPath(parsed, "data.0.url");
+
+    return {
+      completed: true,
+      providerResult: {
+        providerJobId: job.providerJobId,
+        assetUrl,
+        raw: parsed
+      }
+    };
+  }
+
+  if (status === "failed") {
+    const errorMsg = getPath(parsed, "error.message") || "Seedance task failed";
+    const error = new Error(errorMsg);
+    error.providerResponse = parsed;
+    throw error;
+  }
+
+  // Still processing
+  return { completed: false };
+}
+
+async function pollHunyuanJob(providerConfig, job) {
+  const payload = {
+    Action: "QueryHunyuanTo3DJob",
+    Version: "2023-09-01",
+    JobId: job.providerJobId
+  };
+
+  const { headers: signedHeaders, body } = signTc3({
+    secretId: providerConfig.secretId || "",
+    secretKey: providerConfig.secretKey || "",
+    service: "hunyuan",
+    action: "QueryHunyuanTo3DJob",
+    payload
+  });
+
+  const response = await fetch(providerConfig.endpoint, {
+    method: "POST",
+    headers: signedHeaders,
+    body,
+    signal: AbortSignal.timeout(15000)
+  });
+
+  const text = await response.text();
+  const parsed = parseMaybeJson(text);
+
+  if (!response.ok) {
+    const error = new Error(`Hunyuan poll failed: HTTP ${response.status}`);
+    error.providerResponse = parsed || text;
+    throw error;
+  }
+
+  const jobStatus = getPath(parsed, "Response.Status");
+  if (jobStatus === "Succeeded") {
+    const assetUrl = getPath(parsed, "Response.ResultUrl");
+    return {
+      completed: true,
+      providerResult: {
+        providerJobId: job.providerJobId,
+        assetUrl,
+        raw: parsed
+      }
+    };
+  }
+
+  if (jobStatus === "Failed") {
+    const errorMsg = getPath(parsed, "Response.ErrorMessage") || "Hunyuan task failed";
+    const error = new Error(errorMsg);
+    error.providerResponse = parsed;
+    throw error;
+  }
+
+  return { completed: false };
+}
+
+// ─── Provider call ──────────────────────────────────────────────────
 
 async function getEnabledProviderConfig(providerId) {
   const configs = await listProviderConfigs({ exposeSecrets: true });
@@ -189,35 +535,98 @@ async function getEnabledProviderConfig(providerId) {
 }
 
 async function callConfiguredProvider(providerConfig, body) {
-  if (providerConfig.requestMode === "tencent-hunyuan3d" && providerConfig.authType !== "none") {
-    const error = new Error("腾讯云接口需要 TC3-HMAC-SHA256 签名。当前已规范请求体，签名层需要在下一步单独接入 SecretId/SecretKey。");
-    error.statusCode = 501;
-    throw error;
+  // Handle Tencent Hunyuan with TC3 signing
+  if (providerConfig.requestMode === "tencent-hunyuan3d") {
+    return callHunyuanProvider(providerConfig, body);
   }
 
   const endpoint = providerConfig.endpoint.replace("{model}", encodeURIComponent(providerConfig.model || ""));
   const response = await fetch(endpoint, {
     method: providerConfig.method || "POST",
     headers: buildHeaders(providerConfig),
-    body: providerConfig.method === "GET" ? undefined : JSON.stringify(body)
+    body: providerConfig.method === "GET" ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(60000)
   });
 
   const text = await response.text();
   const parsed = parseMaybeJson(text);
 
   if (!response.ok) {
-    const error = new Error(`Provider ${providerConfig.name} failed with HTTP ${response.status}`);
+    const error = new Error(
+      `供应商 ${providerConfig.name} 返回错误（HTTP ${response.status}）` +
+      (parsed ? `：${getPath(parsed, "error.message") || getPath(parsed, "message") || JSON.stringify(parsed).slice(0, 200)}` : "")
+    );
+    error.statusCode = 502;
+    error.providerResponse = parsed || text;
+    throw error;
+  }
+
+  // Handle Gemini base64 response
+  const base64Data = extractGeminiBase64(parsed, providerConfig);
+  if (base64Data) {
+    return {
+      providerJobId: extractProviderJobId(parsed, providerConfig),
+      assetUrl: null,
+      base64Data,
+      base64MimeType: extractGeminiMimeType(parsed) || "image/png",
+      raw: parsed
+    };
+  }
+
+  return {
+    providerJobId: extractProviderJobId(parsed, providerConfig),
+    assetUrl: extractAssetUrl(parsed, providerConfig),
+    raw: parsed
+  };
+}
+
+async function callHunyuanProvider(providerConfig, body) {
+  if (!providerConfig.secretId || !providerConfig.secretKey) {
+    const error = new Error(
+      "腾讯混元 3D 需要 SecretId 和 SecretKey 进行 TC3-HMAC-SHA256 签名。" +
+      "请在模型配置页面填写 SecretId 和 SecretKey。"
+    );
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const action = body.Action || "SubmitHunyuanTo3DJob";
+  const { headers: signedHeaders, body: signedBody } = signTc3({
+    secretId: providerConfig.secretId,
+    secretKey: providerConfig.secretKey,
+    service: "hunyuan",
+    action,
+    payload: body
+  });
+
+  const response = await fetch(providerConfig.endpoint, {
+    method: "POST",
+    headers: signedHeaders,
+    body: signedBody,
+    signal: AbortSignal.timeout(60000)
+  });
+
+  const text = await response.text();
+  const parsed = parseMaybeJson(text);
+
+  if (!response.ok) {
+    const errMsg = getPath(parsed, "Response.Error.Message") || getPath(parsed, "message") || "";
+    const error = new Error(
+      `腾讯混元返回错误（HTTP ${response.status}）${errMsg ? `：${errMsg}` : ""}`
+    );
     error.statusCode = 502;
     error.providerResponse = parsed || text;
     throw error;
   }
 
   return {
-    providerJobId: extractProviderJobId(parsed, providerConfig),
-    assetUrl: extractAssetUrl(parsed, providerConfig),
-    raw: parsed || text
+    providerJobId: getPath(parsed, "Response.JobId") || extractProviderJobId(parsed, providerConfig),
+    assetUrl: getPath(parsed, "Response.ResultUrl") || extractAssetUrl(parsed, providerConfig),
+    raw: parsed
   };
 }
+
+// ─── Payload builders ───────────────────────────────────────────────
 
 function buildProviderPayload(kind, payload, providerConfig) {
   switch (providerConfig.requestMode) {
@@ -249,16 +658,22 @@ function buildOpenAIImagePayload(payload, providerConfig) {
 }
 
 function buildGeminiImagePayload(payload, providerConfig) {
+  const parts = [{ text: payload.prompt || `${poseLabels[payload.pose] || payload.pose}，保持角色一致` }];
+
+  // Add reference images if provided
+  if (payload.assetUrls && payload.assetUrls.length > 0) {
+    for (const url of payload.assetUrls) {
+      parts.push({
+        file_data: {
+          mime_type: "image/png",
+          file_uri: url
+        }
+      });
+    }
+  }
+
   return {
-    contents: [
-      {
-        parts: [
-          {
-            text: payload.prompt || `${poseLabels[payload.pose] || payload.pose}，保持角色一致`
-          }
-        ]
-      }
-    ],
+    contents: [{ parts }],
     generationConfig: {
       responseModalities: ["TEXT", "IMAGE"]
     },
@@ -329,6 +744,26 @@ function buildHeaders(providerConfig) {
   return headers;
 }
 
+// ─── Asset URL resolution ───────────────────────────────────────────
+
+async function resolveAssetUrls(assetIds) {
+  if (!Array.isArray(assetIds) || !assetIds.length) return [];
+
+  const assets = await storage.readAssets();
+  const urls = [];
+  for (const id of assetIds) {
+    const asset = assets.find((a) => a.id === id);
+    if (asset) {
+      if (asset.url) urls.push(asset.url);
+      else if (asset.absoluteUrl) urls.push(asset.absoluteUrl);
+      else if (asset.providerResult && asset.providerResult.assetUrl) urls.push(asset.providerResult.assetUrl);
+    }
+  }
+  return urls;
+}
+
+// ─── Helpers ────────────────────────────────────────────────────────
+
 function createMockImageAsset(payload) {
   return createAsset({
     type: "image",
@@ -340,7 +775,8 @@ function createMockImageAsset(payload) {
       poseLabels[payload.pose] || payload.pose
     ],
     payload,
-    providerJobId: `mock_image_${shortId()}`
+    providerJobId: `mock_image_${shortId()}`,
+    status: "completed"
   });
 }
 
@@ -357,7 +793,9 @@ function createModelAsset(payload, providerResult) {
     ],
     payload,
     providerJobId: providerResult.providerJobId,
-    providerResult
+    jobId: providerResult.jobId,
+    providerResult,
+    status: providerResult.status || "completed"
   });
 }
 
@@ -397,6 +835,42 @@ function extractAssetUrl(parsed, providerConfig) {
   );
 }
 
+/**
+ * Extract base64 image data from Gemini-style response.
+ * Returns the raw base64 string (without data URI prefix) or null.
+ */
+function extractGeminiBase64(parsed, providerConfig) {
+  if (providerConfig.requestMode !== "gemini-image") return null;
+
+  // Navigate to inline data in Gemini response
+  const parts = getPath(parsed, "candidates.0.content.parts");
+  if (!Array.isArray(parts)) return null;
+
+  for (const part of parts) {
+    if (part.inlineData && part.inlineData.data) {
+      return part.inlineData.data;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Extract MIME type from Gemini inline data.
+ */
+function extractGeminiMimeType(parsed) {
+  const parts = getPath(parsed, "candidates.0.content.parts");
+  if (!Array.isArray(parts)) return null;
+
+  for (const part of parts) {
+    if (part.inlineData && part.inlineData.mimeType) {
+      return part.inlineData.mimeType;
+    }
+  }
+
+  return null;
+}
+
 function normalizeExtraHeaders(extraHeaders) {
   if (!extraHeaders) return {};
   if (typeof extraHeaders === "object" && !Array.isArray(extraHeaders)) return extraHeaders;
@@ -413,11 +887,14 @@ function normalizeExtraHeaders(extraHeaders) {
 
 function redactProviderConfig(config) {
   const hasApiKey = Boolean(config.apiKey);
-  const { apiKey, ...safeConfig } = config;
+  const hasSecretKey = Boolean(config.secretKey);
+  const { apiKey, secretKey, ...safeConfig } = config;
   return {
     ...safeConfig,
     hasApiKey,
-    apiKeyMasked: hasApiKey ? maskSecret(apiKey) : ""
+    apiKeyMasked: hasApiKey ? maskSecret(apiKey) : "",
+    hasSecretKey,
+    secretKeyMasked: hasSecretKey ? maskSecret(secretKey) : ""
   };
 }
 
@@ -434,6 +911,12 @@ function parseMaybeJson(text) {
   } catch (error) {
     return null;
   }
+}
+
+function truncateForPreview(value, maxLength = 500) {
+  const str = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+  if (str.length <= maxLength) return str;
+  return str.slice(0, maxLength) + "...(truncated)";
 }
 
 function getPath(input, path) {
@@ -464,7 +947,10 @@ function delay(ms) {
 module.exports = {
   listProviderConfigs,
   updateProviderConfig,
+  testProviderConfig,
   generatePoseImage,
   generateSeedanceVideo,
-  generateHunyuanModel
+  generateHunyuanModel,
+  pollJob,
+  resolveAssetUrls
 };

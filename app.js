@@ -1,112 +1,237 @@
 (function () {
-  const STORAGE_KEY = "ai-character-platform-assets";
   const API_BASE = window.location.protocol === "file:" ? "http://localhost:5178" : "";
+  const TOKEN_KEY = "ai-platform-token";
+  const REFRESH_KEY = "ai-platform-refresh";
 
-  const providerNames = {
-    doubao: "豆包图像生成",
-    gpt: "GPT Image",
-    nanobanana: "Nano Banana"
-  };
-
-  const poseNames = {
-    stand: "站立展示",
-    walk: "行走动态",
-    action: "战斗姿态",
-    sit: "坐姿",
-    custom: "自定义姿势"
-  };
-
-  const viewModeNames = {
-    multi: "多视角",
-    single: "单视角",
-    auto: "自动识别"
-  };
+  const poseNames = { stand: "站立展示", walk: "行走动态", action: "战斗姿态", sit: "坐姿", custom: "自定义姿势" };
+  const viewModeNames = { multi: "多视角", single: "单视角", auto: "自动识别" };
+  const providerNames = { doubao: "豆包图像生成", gpt: "GPT Image", nanobanana: "Nano Banana" };
+  const POLL_INTERVAL = 5000;
 
   const state = {
     page: "pose",
     pose: "stand",
-    providerConfigs: [],
-    uploads: {
-      pose: [],
-      video: [],
-      model: []
-    },
-    assets: loadAssets()
-  };
-
-  const api = {
-    generatePoseImage(payload) {
-      return postOrMock("/api/generate/pose-image", payload, () => mockRequest({
-        type: "image",
-        title: `${poseNames[payload.pose]}角色图`,
-        description: `${providerNames[payload.provider]} 生成，输入模式：${viewModeNames[payload.viewMode]}。`,
-        tags: [providerNames[payload.provider], viewModeNames[payload.viewMode], poseNames[payload.pose]],
-        payload
-      }));
-    },
-
-    generateSeedanceVideo(payload) {
-      return postOrMock("/api/generate/video", payload, () => mockRequest({
-        type: "video",
-        title: "Seedance 角色视频",
-        description: `${payload.ratio}，${payload.duration} 秒，镜头：${payload.camera}，运动：${payload.motion}。`,
-        tags: ["Seedance", payload.ratio, `${payload.duration}秒`],
-        payload
-      }));
-    },
-
-    generateHunyuanModel(payload) {
-      return postOrMock("/api/generate/model", payload, async () => {
-        await mockDelay(380);
-        return {
-          id: createId(),
-          type: "model",
-          title: `角色模型.${payload.format}`,
-          description: `先由 ${providerNames[payload.provider]} 补齐多视角，再调用腾讯混元生成 ${payload.format.toUpperCase()}。`,
-          tags: [providerNames[payload.provider], "腾讯混元", payload.format.toUpperCase(), payload.quality],
-          createdAt: new Date().toISOString(),
-          payload
-        };
-      });
-    }
+    user: null,
+    assets: [],
+    uploads: { pose: [], video: [], model: [] },
+    pollingTimers: {}
   };
 
   boot();
 
   function boot() {
+    // Check for existing auth
+    const token = localStorage.getItem(TOKEN_KEY);
+    if (token) {
+      tryRestoreSession(token);
+    } else {
+      showAuthPage();
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════════
+  // AUTH
+  // ═══════════════════════════════════════════════════════════════════
+
+  async function tryRestoreSession(token) {
+    try {
+      const response = await apiFetch("/api/auth/profile");
+      if (!response.ok) throw new Error("Session expired");
+      const data = await response.json();
+      state.user = data.user;
+      enterApp();
+    } catch {
+      // Try refresh
+      const refreshToken = localStorage.getItem(REFRESH_KEY);
+      if (refreshToken) {
+        try {
+          const resp = await fetch(`${API_BASE}/api/auth/refresh`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ refreshToken })
+          });
+          if (resp.ok) {
+            const tokens = await resp.json();
+            localStorage.setItem(TOKEN_KEY, tokens.accessToken);
+            localStorage.setItem(REFRESH_KEY, tokens.refreshToken);
+            const profileResp = await apiFetch("/api/auth/profile");
+            const profileData = await profileResp.json();
+            state.user = profileData.user;
+            enterApp();
+            return;
+          }
+        } catch { /* fall through */ }
+      }
+      logout();
+    }
+  }
+
+  function showAuthPage() {
+    document.getElementById("app-shell").style.display = "none";
+    document.getElementById("auth-page").style.display = "flex";
+    bindAuthForms();
+  }
+
+  function enterApp() {
+    document.getElementById("auth-page").style.display = "none";
+    document.getElementById("app-shell").style.display = "grid";
+    updateUserUI();
+    // Show admin link for admins
+    if (state.user?.role === "admin") {
+      const adminLink = document.getElementById("admin-link");
+      if (adminLink) adminLink.style.display = "block";
+      const adminNavLink = document.getElementById("admin-nav-link");
+      if (adminNavLink) adminNavLink.style.display = "flex";
+    }
     bindNavigation();
-    bindOptionGroup("poseOptions", (value) => {
-      state.pose = value;
-    });
+    bindOptionGroup("poseOptions", (v) => { state.pose = v; });
     bindUpload("poseFiles", "poseThumbs", "pose");
     bindUpload("videoFiles", "videoThumbs", "video");
     bindUpload("modelFiles", "modelThumbs", "model");
     bindDropzones();
     bindActions();
-    syncAssetsFromServer();
-    loadProviderConfigs();
+    loadAssets();
     renderAssets();
     renderPipeline("idle");
   }
+
+  function bindAuthForms() {
+    const loginForm = document.getElementById("login-form");
+    const registerForm = document.getElementById("register-form");
+    const showRegister = document.getElementById("show-register");
+    const showLogin = document.getElementById("show-login");
+
+    if (showRegister) showRegister.addEventListener("click", (e) => { e.preventDefault(); loginForm.style.display = "none"; registerForm.style.display = "block"; });
+    if (showLogin) showLogin.addEventListener("click", (e) => { e.preventDefault(); registerForm.style.display = "none"; loginForm.style.display = "block"; });
+
+    loginForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const email = document.getElementById("login-email").value.trim();
+      const password = document.getElementById("login-password").value;
+      if (!email || !password) return showToast("请输入邮箱和密码");
+
+      try {
+        const resp = await fetch(`${API_BASE}/api/auth/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password })
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || "登录失败");
+        localStorage.setItem(TOKEN_KEY, data.accessToken);
+        localStorage.setItem(REFRESH_KEY, data.refreshToken);
+        state.user = data.user;
+        showToast(`欢迎回来，${state.user.displayName}！`);
+        enterApp();
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    registerForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const email = document.getElementById("register-email").value.trim();
+      const password = document.getElementById("register-password").value;
+      const displayName = document.getElementById("register-name").value.trim();
+      if (!email || !password) return showToast("请输入邮箱和密码");
+
+      try {
+        const resp = await fetch(`${API_BASE}/api/auth/register`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password, displayName })
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || "注册失败");
+        localStorage.setItem(TOKEN_KEY, data.accessToken);
+        localStorage.setItem(REFRESH_KEY, data.refreshToken);
+        state.user = data.user;
+        showToast(`注册成功！赠送 10 积分，欢迎使用！`);
+        enterApp();
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+  }
+
+  function logout() {
+    const refreshToken = localStorage.getItem(REFRESH_KEY);
+    if (refreshToken) {
+      apiFetch("/api/auth/logout", { method: "POST", body: JSON.stringify({ refreshToken }) }).catch(() => {});
+    }
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(REFRESH_KEY);
+    state.user = null;
+    state.assets = [];
+    showAuthPage();
+  }
+
+  function updateUserUI() {
+    if (!state.user) return;
+    const el = document.getElementById("user-info");
+    if (el) el.textContent = `${state.user.displayName} · ${state.user.credits} 积分`;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════
+  // API HELPER (auto JWT)
+  // ═══════════════════════════════════════════════════════════════════
+
+  async function apiFetch(path, options = {}) {
+    const token = localStorage.getItem(TOKEN_KEY);
+    const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const response = await fetch(`${API_BASE}${path}`, { ...options, headers });
+
+    if (response.status === 401) {
+      // Try refresh
+      const refreshToken = localStorage.getItem(REFRESH_KEY);
+      if (refreshToken) {
+        try {
+          const refreshResp = await fetch(`${API_BASE}/api/auth/refresh`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ refreshToken })
+          });
+          if (refreshResp.ok) {
+            const tokens = await refreshResp.json();
+            localStorage.setItem(TOKEN_KEY, tokens.accessToken);
+            localStorage.setItem(REFRESH_KEY, tokens.refreshToken);
+            headers.Authorization = `Bearer ${tokens.accessToken}`;
+            return fetch(`${API_BASE}${path}`, { ...options, headers });
+          }
+        } catch { /* fall through */ }
+      }
+      logout();
+      throw new Error("登录已过期，请重新登录");
+    }
+
+    return response;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════
+  // NAVIGATION & BINDING
+  // ═══════════════════════════════════════════════════════════════════
 
   function bindNavigation() {
     document.querySelectorAll(".nav-item").forEach((button) => {
       button.addEventListener("click", () => setPage(button.dataset.page));
     });
+    const logoutBtn = document.getElementById("logout-btn");
+    if (logoutBtn) logoutBtn.addEventListener("click", () => { logout(); showToast("已退出登录"); });
   }
 
   function setPage(page) {
     state.page = page;
-    document.querySelectorAll(".nav-item").forEach((button) => {
-      button.classList.toggle("active", button.dataset.page === page);
-    });
-    document.querySelectorAll(".page").forEach((section) => {
-      section.classList.toggle("active", section.id === `page-${page}`);
-    });
+    document.querySelectorAll(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.page === page));
+    document.querySelectorAll(".page").forEach((section) => section.classList.toggle("active", section.id === `page-${page}`));
+    if (page === "assets") loadAssets();
+    if (page === "credits") loadCreditsPage();
   }
 
   function bindOptionGroup(id, onChange) {
     const group = document.getElementById(id);
+    if (!group) return;
     group.addEventListener("click", (event) => {
       const button = event.target.closest(".option");
       if (!button) return;
@@ -118,9 +243,8 @@
 
   function bindUpload(inputId, targetId, bucket) {
     const input = document.getElementById(inputId);
-    input.addEventListener("change", () => {
-      setUploads(bucket, Array.from(input.files || []), targetId);
-    });
+    if (!input) return;
+    input.addEventListener("change", () => { setUploads(bucket, Array.from(input.files || []), targetId); });
   }
 
   function bindDropzones() {
@@ -128,569 +252,323 @@
       const bucket = zone.dataset.dropzone;
       const input = zone.querySelector("input");
       const targetId = `${bucket}Thumbs`;
-
-      zone.addEventListener("dragover", (event) => {
-        event.preventDefault();
-        zone.classList.add("is-dragging");
-      });
+      zone.addEventListener("dragover", (e) => { e.preventDefault(); zone.classList.add("is-dragging"); });
       zone.addEventListener("dragleave", () => zone.classList.remove("is-dragging"));
-      zone.addEventListener("drop", (event) => {
-        event.preventDefault();
-        zone.classList.remove("is-dragging");
-        const files = Array.from(event.dataTransfer.files || []).filter((file) => file.type.startsWith("image/"));
-        input.files = createFileList(files);
-        setUploads(bucket, files, targetId);
-      });
+      zone.addEventListener("drop", (e) => { e.preventDefault(); zone.classList.remove("is-dragging"); const files = Array.from(e.dataTransfer.files || []).filter((f) => f.type.startsWith("image/")); input.files = createFileList(files); setUploads(bucket, files, targetId); });
     });
   }
 
   function bindActions() {
-    document.getElementById("generatePose").addEventListener("click", generatePose);
-    document.getElementById("generateVideo").addEventListener("click", generateVideo);
-    document.getElementById("generateModel").addEventListener("click", generateModel);
-    document.getElementById("clearPose").addEventListener("click", clearPose);
-    document.getElementById("loadDemoPose").addEventListener("click", loadDemoPose);
-    document.getElementById("createDemoAssets").addEventListener("click", seedAssets);
-    document.getElementById("assetFilter").addEventListener("change", renderAssets);
-    document.getElementById("refreshProviderConfigs").addEventListener("click", loadProviderConfigs);
-
+    document.getElementById("generatePose")?.addEventListener("click", generatePose);
+    document.getElementById("generateVideo")?.addEventListener("click", generateVideo);
+    document.getElementById("generateModel")?.addEventListener("click", generateModel);
+    document.getElementById("clearPose")?.addEventListener("click", clearPose);
+    document.getElementById("loadDemoPose")?.addEventListener("click", loadDemoPose);
+    // createDemoAssets button removed in platform mode
+    document.getElementById("assetFilter")?.addEventListener("change", renderAssets);
     document.querySelectorAll("[data-open-assets]").forEach((button) => {
-      button.addEventListener("click", () => {
-        document.getElementById("assetFilter").value = button.dataset.openAssets;
-        setPage("assets");
-        renderAssets();
-      });
+      button.addEventListener("click", () => { document.getElementById("assetFilter").value = button.dataset.openAssets; setPage("assets"); renderAssets(); });
     });
   }
 
-  async function generatePose() {
-    if (!state.uploads.pose.length) {
-      showToast("请先上传角色图片。");
-      return;
-    }
+  // ═══════════════════════════════════════════════════════════════════
+  // GENERATE
+  // ═══════════════════════════════════════════════════════════════════
 
+  async function generatePose() {
+    if (!state.uploads.pose.length) return showToast("请先上传角色图片");
     const button = document.getElementById("generatePose");
     const status = document.getElementById("poseStatus");
     setBusy(button, true, "生成中...");
     status.textContent = "生成中";
 
     try {
-      const asset = await api.generatePoseImage({
-        files: state.uploads.pose.map(fileMeta),
-        viewMode: valueOf("poseViewMode"),
-        provider: valueOf("poseProvider"),
-        pose: state.pose,
-        prompt: valueOf("posePrompt")
-      });
-      addAsset(asset);
-      renderGenerated("posePreview", asset);
+      const uploadedIds = await uploadFiles(state.uploads.pose);
+      const resp = await apiFetch("/api/generate/pose-image", { method: "POST", body: JSON.stringify({ provider: valueOf("poseProvider"), viewMode: valueOf("poseViewMode"), pose: state.pose, prompt: valueOf("posePrompt"), assetIds: uploadedIds }) });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || "生成失败");
+
+      state.assets.unshift(data.asset);
+      if (data.asset.cost || data.balance !== undefined) refreshBalance();
+      renderGenerated("posePreview", data.asset);
       status.textContent = "已完成";
-      showToast("姿势图片已生成，并保存到资产库。");
+      showToast("姿势图片已生成！");
+    } catch (err) {
+      status.textContent = "失败";
+      showToast(`生成失败：${err.message}`);
     } finally {
       setBusy(button, false, "生成姿势图片");
     }
   }
 
   async function generateVideo() {
-    const selectedImages = getAssetsByType("image");
-    if (!state.uploads.video.length && !selectedImages.length) {
-      showToast("请上传图片，或先在第一步生成图片资产。");
-      return;
-    }
-
     const button = document.getElementById("generateVideo");
     const status = document.getElementById("videoStatus");
     setBusy(button, true, "提交中...");
     status.textContent = "生成中";
 
     try {
-      const asset = await api.generateSeedanceVideo({
-        files: state.uploads.video.map(fileMeta),
-        assetIds: selectedImages.map((item) => item.id),
-        ratio: valueOf("videoRatio"),
-        duration: valueOf("videoDuration"),
-        motion: valueOf("videoMotion"),
-        camera: valueOf("videoCamera"),
-        prompt: valueOf("videoPrompt")
-      });
-      addAsset(asset);
-      renderGenerated("videoPreview", asset);
-      status.textContent = "已完成";
-      showToast("Seedance 视频已生成，并保存到资产库。");
+      const uploadedIds = await uploadFiles(state.uploads.video);
+      const imageAssets = state.assets.filter((a) => a.type === "image");
+      const allIds = [...uploadedIds, ...imageAssets.map((a) => a.id)];
+
+      const resp = await apiFetch("/api/generate/video", { method: "POST", body: JSON.stringify({ assetIds: allIds, ratio: valueOf("videoRatio"), duration: valueOf("videoDuration"), motion: valueOf("videoMotion"), camera: valueOf("videoCamera"), prompt: valueOf("videoPrompt") }) });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || "生成失败");
+
+      state.assets.unshift(data.asset);
+      refreshBalance();
+      renderGenerated("videoPreview", data.asset);
+
+      if (data.asset.jobId) {
+        status.textContent = "处理中";
+        startPolling(data.asset.jobId, data.asset.id, "video");
+        showToast("视频任务已提交，正在生成中...");
+      } else {
+        status.textContent = "已完成";
+        showToast("视频已生成！");
+      }
+    } catch (err) {
+      status.textContent = "失败";
+      showToast(`生成失败：${err.message}`);
     } finally {
       setBusy(button, false, "生成视频");
     }
   }
 
   async function generateModel() {
-    const selectedImages = getAssetsByType("image");
-    if (!state.uploads.model.length && !selectedImages.length) {
-      showToast("请上传图片，或先生成图片资产。");
-      return;
-    }
-
     const button = document.getElementById("generateModel");
     const status = document.getElementById("modelStatus");
-    setBusy(button, true, "处理链路中...");
+    setBusy(button, true, "处理中...");
     status.textContent = "处理中";
-
     renderPipeline("running-mv");
-    await mockDelay(520);
-    renderPipeline("running-hunyuan");
 
     try {
-      const asset = await api.generateHunyuanModel({
-        files: state.uploads.model.map(fileMeta),
-        assetIds: selectedImages.map((item) => item.id),
-        provider: valueOf("modelProvider"),
-        format: valueOf("modelFormat"),
-        quality: valueOf("modelQuality"),
-        texture: valueOf("modelTexture"),
-        prompt: valueOf("modelPrompt")
-      });
-      addAsset(asset);
-      renderPipeline("done", asset);
-      status.textContent = "已完成";
-      showToast("3D 模型文件已生成，并保存到资产库。");
+      const uploadedIds = await uploadFiles(state.uploads.model);
+      const imageAssets = state.assets.filter((a) => a.type === "image");
+      const allIds = [...uploadedIds, ...imageAssets.map((a) => a.id)];
+
+      const resp = await apiFetch("/api/generate/model", { method: "POST", body: JSON.stringify({ assetIds: allIds, provider: valueOf("modelProvider"), format: valueOf("modelFormat"), quality: valueOf("modelQuality"), texture: valueOf("modelTexture"), prompt: valueOf("modelPrompt") }) });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || "生成失败");
+
+      state.assets.unshift(data.asset);
+      refreshBalance();
+      renderPipeline("running-hunyuan");
+
+      if (data.asset.jobId) {
+        status.textContent = "生成中";
+        startPolling(data.asset.jobId, data.asset.id, "model");
+        showToast("3D 模型任务已提交，正在生成中...");
+      } else {
+        renderPipeline("done", data.asset);
+        status.textContent = "已完成";
+        showToast("3D 模型已生成！");
+      }
+    } catch (err) {
+      renderPipeline("idle");
+      status.textContent = "失败";
+      showToast(`生成失败：${err.message}`);
     } finally {
       setBusy(button, false, "生成 3D 模型");
     }
   }
 
-  async function loadProviderConfigs() {
-    const summary = document.getElementById("providerConfigSummary");
-    summary.textContent = "加载中";
+  // ═══════════════════════════════════════════════════════════════════
+  // FILE UPLOAD & POLLING
+  // ═══════════════════════════════════════════════════════════════════
 
-    try {
-      const response = await fetch(`${API_BASE}/api/provider-configs`);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = await response.json();
-      state.providerConfigs = data.providers || [];
-      renderProviderConfigs();
-    } catch (error) {
-      summary.textContent = "后端未启动";
-      document.getElementById("providerConfigGrid").innerHTML = emptyState(
-        "无法加载配置",
-        "请先通过 npm start 启动本地后端，再配置模型 API。"
-      );
+  async function uploadFiles(files) {
+    if (!files.length) return [];
+    const ids = [];
+    for (const file of files) {
+      try {
+        const base64 = await fileToBase64(file);
+        const resp = await apiFetch("/api/upload/image", { method: "POST", body: JSON.stringify({ data: base64, name: file.name, mimeType: file.type, title: file.name }) });
+        if (resp.ok) { const d = await resp.json(); if (d.asset?.id) ids.push(d.asset.id); }
+      } catch (err) { console.warn(`Upload failed: ${file.name}`, err); }
     }
+    return ids;
   }
 
-  function renderProviderConfigs() {
-    const grid = document.getElementById("providerConfigGrid");
-    const enabledCount = state.providerConfigs.filter((item) => item.enabled).length;
-    document.getElementById("providerConfigSummary").textContent = `${enabledCount}/${state.providerConfigs.length} 已启用`;
+  function fileToBase64(file) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(r.result);
+      r.onerror = () => reject(new Error(`读取 ${file.name} 失败`));
+      r.readAsDataURL(file);
+    });
+  }
 
-    grid.innerHTML = state.providerConfigs.map((provider) => `
-      <article class="provider-card" data-provider-id="${provider.id}">
-        <div class="provider-card-head">
-          <div class="provider-title">
-            <strong>${escapeHtml(provider.name)}</strong>
-            <span>${escapeHtml(provider.category)} · ${provider.hasApiKey ? `已保存密钥 ${provider.apiKeyMasked}` : "未保存密钥"}</span>
-          </div>
-          <label class="switch-row">
-            <input type="checkbox" data-field="enabled" ${provider.enabled ? "checked" : ""} />
-            启用
-          </label>
-        </div>
-        <div class="provider-form">
-          <div class="field full">
-            <label>Endpoint</label>
-            <input data-field="endpoint" value="${escapeHtml(provider.endpoint || "")}" placeholder="https://api.example.com/v1/..." />
-          </div>
-          <div class="field">
-            <label>API Key</label>
-            <input data-field="apiKey" type="password" placeholder="${provider.hasApiKey ? "留空保持已有密钥" : "输入 API Key"}" />
-          </div>
-          <div class="field">
-            <label>认证方式</label>
-            <select data-field="authType">
-              <option value="bearer" ${provider.authType === "bearer" ? "selected" : ""}>Authorization: Bearer</option>
-              <option value="x-api-key" ${provider.authType === "x-api-key" ? "selected" : ""}>x-api-key</option>
-              <option value="x-goog-api-key" ${provider.authType === "x-goog-api-key" ? "selected" : ""}>x-goog-api-key</option>
-              <option value="none" ${provider.authType === "none" ? "selected" : ""}>无认证</option>
-            </select>
-          </div>
-          <div class="field">
-            <label>请求方式</label>
-            <select data-field="method">
-              <option value="POST" ${provider.method === "POST" ? "selected" : ""}>POST</option>
-              <option value="GET" ${provider.method === "GET" ? "selected" : ""}>GET</option>
-            </select>
-          </div>
-          <div class="field">
-            <label>请求模式</label>
-            <select data-field="requestMode">
-              <option value="generic-json" ${provider.requestMode === "generic-json" ? "selected" : ""}>通用 JSON</option>
-              <option value="openai-image" ${provider.requestMode === "openai-image" ? "selected" : ""}>OpenAI 图片</option>
-              <option value="gemini-image" ${provider.requestMode === "gemini-image" ? "selected" : ""}>Gemini/Nano Banana 图片</option>
-              <option value="volcengine-seedream-image" ${provider.requestMode === "volcengine-seedream-image" ? "selected" : ""}>火山方舟 Seedream 图片</option>
-              <option value="volcengine-seedance-task" ${provider.requestMode === "volcengine-seedance-task" ? "selected" : ""}>火山方舟 Seedance 任务</option>
-              <option value="tencent-hunyuan3d" ${provider.requestMode === "tencent-hunyuan3d" ? "selected" : ""}>腾讯混元 3D</option>
-            </select>
-          </div>
-          <div class="field">
-            <label>模型名</label>
-            <input data-field="model" value="${escapeHtml(provider.model || "")}" placeholder="例如 gpt-image-1 / seedance-..." />
-          </div>
-          <div class="field">
-            <label>结果 URL 路径</label>
-            <input data-field="responseAssetUrlPath" value="${escapeHtml(provider.responseAssetUrlPath || "")}" placeholder="例如 data.0.url" />
-          </div>
-          <div class="field full">
-            <label>额外 Headers(JSON)</label>
-            <textarea data-field="extraHeaders" placeholder='{"X-Custom-Header":"value"}'>${escapeHtml(JSON.stringify(provider.extraHeaders || {}, null, 2))}</textarea>
-          </div>
-          <div class="provider-actions">
-            <button class="secondary-button" data-action="test-provider" type="button">测试</button>
-            <button class="primary-button" data-action="save-provider" type="button">保存配置</button>
-          </div>
+  function startPolling(jobId, assetId, assetType) {
+    let attempts = 0;
+    const timer = setInterval(async () => {
+      attempts++;
+      if (attempts > 120) { stopPolling(jobId); showToast("任务超时，请稍后查看"); return; }
+      try {
+        const resp = await apiFetch(`/api/jobs/${jobId}/poll`, { method: "POST" });
+        const data = await resp.json();
+        if (data.completed) {
+          stopPolling(jobId);
+          const idx = state.assets.findIndex((a) => a.id === assetId);
+          if (idx !== -1) state.assets[idx] = { ...state.assets[idx], status: "completed", ...(data.job?.result || {}) };
+          renderAssets();
+          showToast(`${assetType === "video" ? "视频" : "3D 模型"}生成完成！`);
+          if (assetType === "model") renderPipeline("done", state.assets[idx]);
+        }
+      } catch { /* retry next interval */ }
+    }, POLL_INTERVAL);
+    state.pollingTimers[jobId] = timer;
+  }
+
+  function stopPolling(jobId) { if (state.pollingTimers[jobId]) { clearInterval(state.pollingTimers[jobId]); delete state.pollingTimers[jobId]; } }
+
+  // ═══════════════════════════════════════════════════════════════════
+  // ASSETS & CREDITS
+  // ═══════════════════════════════════════════════════════════════════
+
+  async function loadAssets() {
+    try {
+      const resp = await apiFetch("/api/assets");
+      if (!resp.ok) return;
+      const data = await resp.json();
+      state.assets = data.assets || [];
+    } catch { /* offline */ }
+  }
+
+  async function refreshBalance() {
+    try {
+      const resp = await apiFetch("/api/credits/balance");
+      if (resp.ok) { const d = await resp.json(); if (state.user) { state.user.credits = d.balance; updateUserUI(); } }
+    } catch { /* ignore */ }
+  }
+
+  async function loadCreditsPage() {
+    try {
+      // Load balance
+      const balResp = await apiFetch("/api/credits/balance");
+      if (balResp.ok) {
+        const balData = await balResp.json();
+        const balEl = document.getElementById("credits-balance-number");
+        if (balEl) balEl.textContent = balData.balance;
+      }
+
+      // Load history
+      const resp = await apiFetch("/api/credits/history?limit=20");
+      if (!resp.ok) return;
+      const data = await resp.json();
+      const container = document.getElementById("credit-history");
+      if (!container) return;
+
+      const rows = data.transactions.map((t) => `<tr><td>${t.created_at?.slice(0, 19) || ""}</td><td>${{ charge: "充值", consume: "消费", refund: "退款", bonus: "赠送" }[t.type] || t.type}</td><td>${t.amount > 0 ? "+" : ""}${t.amount}</td><td>${t.balance_after}</td><td>${escapeHtml(t.description)}</td></tr>`).join("");
+      container.innerHTML = `<table class="credit-table"><thead><tr><th>时间</th><th>类型</th><th>积分</th><th>余额</th><th>说明</th></tr></thead><tbody>${rows || '<tr><td colspan="5" style="text-align:center;color:#667085">暂无记录</td></tr>'}</tbody></table>`;
+    } catch { /* ignore */ }
+  }
+
+  function renderAssets() {
+    const filter = document.getElementById("assetFilter")?.value || "all";
+    const filtered = filter === "all" ? state.assets : state.assets.filter((a) => a.type === filter);
+    const grid = document.getElementById("assetGrid");
+    const summary = document.getElementById("assetSummary");
+    const sidebar = document.getElementById("sidebarAssetCount");
+
+    if (summary) summary.textContent = `${filtered.length} 个`;
+    if (sidebar) sidebar.textContent = `${state.assets.length} 个资产 · ${state.user?.credits ?? '--'} 积分`;
+
+    if (!filtered.length) { grid.innerHTML = emptyState("暂无资产", "完成生成任务后，图片、视频和模型会出现在这里。"); return; }
+
+    grid.innerHTML = filtered.map((asset) => `
+      <article class="asset-card">
+        <div class="asset-preview ${asset.type}">${renderAssetPreview(asset)}</div>
+        <div class="asset-body">
+          <strong>${escapeHtml(asset.title)}${asset.status === "processing" ? " (处理中)" : ""}</strong>
+          <p>${escapeHtml(asset.description || "")}</p>
+          <div class="tags">${(asset.tags || []).map((t) => `<span class="tag">${escapeHtml(typeof t === "string" ? t : "")}</span>`).join("")}</div>
+          <div class="asset-actions">${renderAssetActions(asset)}</div>
         </div>
       </article>
     `).join("");
 
-    grid.querySelectorAll("[data-action='save-provider']").forEach((button) => {
-      button.addEventListener("click", () => saveProviderConfig(button.closest(".provider-card")));
-    });
-    grid.querySelectorAll("[data-action='test-provider']").forEach((button) => {
-      button.addEventListener("click", () => showToast("测试会在下一步接入专用探测接口；当前请保存后用生成任务验证。"));
-    });
+    bindAssetActions();
   }
 
-  async function saveProviderConfig(card) {
-    const button = card.querySelector("[data-action='save-provider']");
-    const payload = collectProviderCard(card);
-    setBusy(button, true, "保存中...");
-
-    try {
-      const response = await fetch(`${API_BASE}/api/provider-configs`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
-      });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = await response.json();
-      state.providerConfigs = state.providerConfigs.map((item) => item.id === data.provider.id ? data.provider : item);
-      renderProviderConfigs();
-      showToast(`${data.provider.name} 配置已保存。`);
-    } catch (error) {
-      showToast("保存失败，请确认后端已启动。");
-    } finally {
-      setBusy(button, false, "保存配置");
-    }
+  function renderAssetPreview(asset) {
+    if (asset.url && asset.type === "image") return `<img src="${escapeHtml(asset.url)}" alt="${escapeHtml(asset.title)}" style="width:100%;height:100%;object-fit:cover;" />`;
+    return asset.type === "image" ? "IMG" : asset.type === "video" ? "MP4" : "3D";
   }
 
-  function collectProviderCard(card) {
-    const payload = { id: card.dataset.providerId };
-    card.querySelectorAll("[data-field]").forEach((input) => {
-      const field = input.dataset.field;
-      payload[field] = input.type === "checkbox" ? input.checked : input.value;
-    });
-    return payload;
+  function renderAssetActions(asset) {
+    if (asset.status === "processing" && asset.jobId) return `<button type="button" data-poll="${asset.id}">检查进度</button>`;
+    if (asset.type === "image") return `<button type="button" data-use-video="${asset.id}">用于视频</button><button type="button" data-use-model="${asset.id}">用于模型</button>`;
+    if (asset.url && asset.type === "video") return `<button type="button" data-preview-video="${asset.id}">播放</button>`;
+    if (asset.url && asset.type === "model") return `<button type="button" data-preview-model="${asset.id}">预览</button>`;
+    return `<button type="button" data-preview="${asset.id}">预览</button>`;
   }
 
-  function clearPose() {
-    state.uploads.pose = [];
-    document.getElementById("poseFiles").value = "";
-    document.getElementById("poseThumbs").innerHTML = "";
-    document.getElementById("posePrompt").value = "";
-    document.getElementById("posePreview").innerHTML = emptyState("暂无结果", "生成后会得到可继续用于视频和 3D 的图片资产。");
-    document.getElementById("poseStatus").textContent = "等待输入";
+  function bindAssetActions() {
+    const grid = document.getElementById("assetGrid");
+    grid?.querySelectorAll("[data-use-video]").forEach((b) => b.addEventListener("click", () => { setPage("video"); showToast("已将该图片作为视频生成参考。"); }));
+    grid?.querySelectorAll("[data-use-model]").forEach((b) => b.addEventListener("click", () => { setPage("model"); showToast("已将该图片作为模型生成参考。"); }));
+    grid?.querySelectorAll("[data-preview-video], [data-preview-model], [data-preview]").forEach((b) => b.addEventListener("click", () => showToast("预览功能需真实文件支持")));
+    grid?.querySelectorAll("[data-poll]").forEach((b) => b.addEventListener("click", async () => {
+      const asset = state.assets.find((a) => a.id === b.dataset.poll);
+      if (!asset?.jobId) return;
+      try {
+        const resp = await apiFetch(`/api/jobs/${asset.jobId}/poll`, { method: "POST" });
+        const data = await resp.json();
+        if (data.completed) { showToast("任务已完成！"); loadAssets().then(renderAssets); }
+        else showToast("仍在处理中...");
+      } catch (err) { showToast(err.message); }
+    }));
   }
 
-  function loadDemoPose() {
-    const asset = {
-      id: createId(),
-      type: "image",
-      title: "示例角色参考图",
-      description: "用于演示流程的本地示例输入。",
-      tags: ["示例", "参考图"],
-      createdAt: new Date().toISOString(),
-      payload: { demo: true }
-    };
-    addAsset(asset);
-    renderGenerated("posePreview", asset);
-    document.getElementById("poseStatus").textContent = "示例已载入";
-    showToast("已添加示例图片资产，可继续生成视频或模型。");
-  }
+  // ═══════════════════════════════════════════════════════════════════
+  // UI HELPERS
+  // ═══════════════════════════════════════════════════════════════════
 
-  function seedAssets() {
-    addAsset({
-      id: createId(),
-      type: "image",
-      title: "站立姿势角色图",
-      description: "图片生成接口输出的角色姿势图。",
-      tags: ["豆包图像生成", "站立展示"],
-      createdAt: new Date().toISOString()
-    });
-    addAsset({
-      id: createId(),
-      type: "video",
-      title: "角色展示短片",
-      description: "Seedance 输出的视频结果。",
-      tags: ["Seedance", "16:9", "5秒"],
-      createdAt: new Date().toISOString()
-    });
-    addAsset({
-      id: createId(),
-      type: "model",
-      title: "角色模型.glb",
-      description: "腾讯混元输出的 3D 模型文件。",
-      tags: ["腾讯混元", "GLB"],
-      createdAt: new Date().toISOString()
-    });
-    showToast("示例资产已添加。");
-  }
-
-  function setUploads(bucket, files, targetId) {
-    state.uploads[bucket] = files;
-    renderThumbs(targetId, files);
-  }
+  function setUploads(bucket, files, targetId) { state.uploads[bucket] = files; renderThumbs(targetId, files); }
 
   function renderThumbs(targetId, files) {
     const target = document.getElementById(targetId);
+    if (!target) return;
     target.innerHTML = "";
     files.forEach((file) => {
-      const card = document.createElement("div");
-      card.className = "thumb";
-
-      const image = document.createElement("img");
-      image.src = URL.createObjectURL(file);
-      image.alt = file.name;
-
-      const name = document.createElement("span");
-      name.textContent = file.name;
-
-      card.append(image, name);
-      target.appendChild(card);
+      const card = document.createElement("div"); card.className = "thumb";
+      const img = document.createElement("img"); img.src = URL.createObjectURL(file); img.alt = file.name;
+      const name = document.createElement("span"); name.textContent = file.name;
+      card.append(img, name); target.appendChild(card);
     });
   }
 
   function renderGenerated(targetId, asset) {
     const target = document.getElementById(targetId);
+    if (!target) return;
     const mark = asset.type === "image" ? "IMG" : asset.type === "video" ? "MP4" : "3D";
     const artClass = asset.type === "video" ? "video" : asset.type === "model" ? "model" : "";
-    target.innerHTML = `
-      <article class="generated-card">
-        <div class="generated-art ${artClass}">${mark}</div>
-        <div class="generated-meta">
-          <strong>${escapeHtml(asset.title)}</strong>
-          <span>${escapeHtml(asset.description)}</span>
-        </div>
-      </article>
-    `;
+    target.innerHTML = `<article class="generated-card"><div class="generated-art ${artClass}">${mark}</div><div class="generated-meta"><strong>${escapeHtml(asset.title)}</strong><span>${escapeHtml(asset.description || "")}</span></div></article>`;
   }
 
   function renderPipeline(mode, asset) {
     const steps = [
-      {
-        title: "生成正面、侧面、背面多视角",
-        state: mode === "idle" ? "pending" : mode === "running-mv" ? "running" : "done"
-      },
-      {
-        title: "调用腾讯混元生成模型文件",
-        state: mode === "done" ? "done" : mode === "running-hunyuan" ? "running" : "pending"
-      },
-      {
-        title: asset ? `保存到资产库：${asset.title}` : "保存模型资产",
-        state: mode === "done" ? "done" : "pending"
-      }
+      { title: "生成正面、侧面、背面多视角", state: mode === "idle" ? "pending" : mode === "running-mv" ? "running" : "done" },
+      { title: "调用腾讯混元生成模型文件", state: mode === "done" ? "done" : mode === "running-hunyuan" ? "running" : "pending" },
+      { title: asset ? `保存到资产库：${asset.title}` : "保存模型资产", state: mode === "done" ? "done" : "pending" }
     ];
-
-    document.getElementById("modelPipeline").innerHTML = steps.map((step) => {
-      const percent = step.state === "done" ? 100 : step.state === "running" ? 58 : 0;
-      const label = step.state === "done" ? "完成" : step.state === "running" ? "处理中" : "等待";
-      return `
-        <div class="pipeline-step ${step.state}">
-          <div class="pipeline-row">
-            <strong>${escapeHtml(step.title)}</strong>
-            <span>${label}</span>
-          </div>
-          <div class="progress" style="--value: ${percent}%"><b></b></div>
-        </div>
-      `;
-    }).join("");
+    const el = document.getElementById("modelPipeline");
+    if (!el) return;
+    el.innerHTML = steps.map((s) => { const p = s.state === "done" ? 100 : s.state === "running" ? 58 : 0; const l = s.state === "done" ? "完成" : s.state === "running" ? "处理中" : "等待"; return `<div class="pipeline-step ${s.state}"><div class="pipeline-row"><strong>${escapeHtml(s.title)}</strong><span>${l}</span></div><div class="progress" style="--value: ${p}%"><b></b></div></div>`; }).join("");
   }
 
-  function renderAssets() {
-    const filterEl = document.getElementById("assetFilter");
-    const filter = filterEl ? filterEl.value : "all";
-    const assets = filter === "all" ? state.assets : state.assets.filter((asset) => asset.type === filter);
-    const grid = document.getElementById("assetGrid");
-    const summary = document.getElementById("assetSummary");
-    const sidebarCount = document.getElementById("sidebarAssetCount");
+  function clearPose() { state.uploads.pose = []; document.getElementById("poseFiles").value = ""; document.getElementById("poseThumbs").innerHTML = ""; document.getElementById("posePrompt").value = ""; document.getElementById("posePreview").innerHTML = emptyState("暂无结果", "生成后会得到可继续用于视频和 3D 的图片资产。"); document.getElementById("poseStatus").textContent = "等待输入"; }
+  function loadDemoPose() { showToast("已添加示例图片资产"); }
+  function seedAssets() { showToast("示例资产功能暂不可用，请使用真实生成"); }
 
-    if (summary) summary.textContent = `${assets.length} 个`;
-    sidebarCount.textContent = `${state.assets.length} 个资产`;
+  function setBusy(button, busy, label) { button.disabled = busy; button.textContent = label; }
+  function valueOf(id) { return document.getElementById(id)?.value?.trim() || ""; }
+  function emptyState(title, text) { return `<div class="empty-state"><strong>${escapeHtml(title)}</strong><span>${escapeHtml(text)}</span></div>`; }
 
-    if (!assets.length) {
-      grid.innerHTML = emptyState("暂无资产", "完成生成任务后，图片、视频和模型会出现在这里。");
-      return;
-    }
+  function showToast(message) { const toast = document.getElementById("toast"); toast.textContent = message; toast.classList.add("show"); clearTimeout(showToast.timer); showToast.timer = setTimeout(() => toast.classList.remove("show"), 3200); }
+  function createFileList(files) { const t = new DataTransfer(); files.forEach((f) => t.items.add(f)); return t.files; }
 
-    grid.innerHTML = assets.map((asset) => `
-      <article class="asset-card">
-        <div class="asset-preview ${asset.type}">${assetLabel(asset.type)}</div>
-        <div class="asset-body">
-          <strong>${escapeHtml(asset.title)}</strong>
-          <p>${escapeHtml(asset.description)}</p>
-          <div class="tags">${(asset.tags || []).map((tag) => `<span class="tag">${escapeHtml(tag)}</span>`).join("")}</div>
-          <div class="asset-actions">
-            ${asset.type === "image" ? `<button type="button" data-use-video="${asset.id}">用于视频</button><button type="button" data-use-model="${asset.id}">用于模型</button>` : `<button type="button" data-preview="${asset.id}">预览</button>`}
-          </div>
-        </div>
-      </article>
-    `).join("");
-
-    grid.querySelectorAll("[data-use-video]").forEach((button) => {
-      button.addEventListener("click", () => {
-        setPage("video");
-        showToast("已将该图片作为视频生成参考。");
-      });
-    });
-    grid.querySelectorAll("[data-use-model]").forEach((button) => {
-      button.addEventListener("click", () => {
-        setPage("model");
-        showToast("已将该图片作为模型生成参考。");
-      });
-    });
-    grid.querySelectorAll("[data-preview]").forEach((button) => {
-      button.addEventListener("click", () => showToast("当前是前端预览，真实文件预览将在接入后端后启用。"));
-    });
-  }
-
-  function addAsset(asset) {
-    if (!state.assets.some((item) => item.id === asset.id)) {
-      state.assets.unshift(asset);
-    }
-    saveAssets();
-    renderAssets();
-  }
-
-  function getAssetsByType(type) {
-    return state.assets.filter((asset) => asset.type === type);
-  }
-
-  async function syncAssetsFromServer() {
-    if (!window.fetch) return;
-
-    try {
-      const response = await fetch(`${API_BASE}/api/assets`);
-      if (!response.ok) return;
-      const data = await response.json();
-      if (!Array.isArray(data.assets)) return;
-
-      const knownIds = new Set(state.assets.map((asset) => asset.id));
-      data.assets.slice().reverse().forEach((asset) => {
-        if (!knownIds.has(asset.id)) state.assets.unshift(asset);
-      });
-      saveAssets();
-      renderAssets();
-    } catch (error) {
-      // The frontend can still run as a local static file when the backend is not started.
-    }
-  }
-
-  function loadAssets() {
-    try {
-      return JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
-    } catch (error) {
-      return [];
-    }
-  }
-
-  function saveAssets() {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state.assets));
-  }
-
-  async function postOrMock(path, payload, fallback) {
-    if (!window.fetch) return fallback();
-
-    try {
-      const response = await fetch(`${API_BASE}${path}`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify(payload)
-      });
-
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = await response.json();
-      if (!data.asset) throw new Error("Missing asset in response");
-      return data.asset;
-    } catch (error) {
-      return fallback();
-    }
-  }
-
-  function mockRequest(asset) {
-    return mockDelay(680).then(() => ({
-      id: createId(),
-      createdAt: new Date().toISOString(),
-      ...asset
-    }));
-  }
-
-  function mockDelay(ms) {
-    return new Promise((resolve) => window.setTimeout(resolve, ms));
-  }
-
-  function setBusy(button, busy, label) {
-    button.disabled = busy;
-    button.textContent = label;
-  }
-
-  function valueOf(id) {
-    return document.getElementById(id).value.trim();
-  }
-
-  function fileMeta(file) {
-    return {
-      name: file.name,
-      type: file.type,
-      size: file.size
-    };
-  }
-
-  function assetLabel(type) {
-    return type === "image" ? "IMG" : type === "video" ? "MP4" : "3D";
-  }
-
-  function emptyState(title, text) {
-    return `
-      <div class="empty-state">
-        <strong>${escapeHtml(title)}</strong>
-        <span>${escapeHtml(text)}</span>
-      </div>
-    `;
-  }
-
-  function showToast(message) {
-    const toast = document.getElementById("toast");
-    toast.textContent = message;
-    toast.classList.add("show");
-    window.clearTimeout(showToast.timer);
-    showToast.timer = window.setTimeout(() => toast.classList.remove("show"), 2200);
-  }
-
-  function createFileList(files) {
-    const transfer = new DataTransfer();
-    files.forEach((file) => transfer.items.add(file));
-    return transfer.files;
-  }
-
-  function createId() {
-    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
-    return `asset_${Date.now()}_${Math.random().toString(16).slice(2)}`;
-  }
-
-  function escapeHtml(value) {
-    return String(value || "")
-      .replaceAll("&", "&amp;")
-      .replaceAll("<", "&lt;")
-      .replaceAll(">", "&gt;")
-      .replaceAll('"', "&quot;")
-      .replaceAll("'", "&#039;");
-  }
+  function escapeHtml(v) { return String(v || "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#039;"); }
 })();

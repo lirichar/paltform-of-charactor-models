@@ -1,46 +1,149 @@
 const http = require("node:http");
 const fs = require("node:fs/promises");
 const path = require("node:path");
+const crypto = require("node:crypto");
 const { URL } = require("node:url");
 const config = require("./config");
-const storage = require("./storage");
-const providers = require("./providers");
+const { initTables, ensureAdmin, getDb } = require("./db");
+const auth = require("./auth");
+const credits = require("./credits");
 
-const routes = {
-  "GET /api/health": health,
-  "GET /api/assets": listAssets,
-  "GET /api/provider-configs": listProviderConfigs,
-  "PUT /api/provider-configs": updateProviderConfig,
-  "POST /api/generate/pose-image": generatePoseImage,
-  "POST /api/generate/video": generateVideo,
-  "POST /api/generate/model": generateModel
-};
+// Initialize database on startup (sync in better-sqlite3, but keep await for safety)
+initTables();
+ensureAdmin();
 
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, `http://${req.headers.host}`);
-    const routeKey = `${req.method} ${url.pathname}`;
 
     if (req.method === "OPTIONS") {
       sendOptions(res);
       return;
     }
 
-    if (routes[routeKey]) {
-      await routes[routeKey](req, res);
+    // ─── Public routes (no auth required) ───────────────────────────
+    const publicRoutes = {
+      "POST /api/auth/register": handleRegister,
+      "POST /api/auth/login": handleLogin,
+      "POST /api/auth/refresh": handleRefresh,
+      "GET /api/health": handleHealth,
+      "GET /api/pricing": handlePricing
+    };
+
+    const publicKey = `${req.method} ${url.pathname}`;
+    if (publicRoutes[publicKey]) {
+      await publicRoutes[publicKey](req, res, url);
       return;
     }
 
-    if (req.method === "GET") {
+    // ─── Static files (no auth) ─────────────────────────────────────
+    if (req.method === "GET" && !url.pathname.startsWith("/api/")) {
       await serveStatic(url.pathname, res);
       return;
     }
 
-    sendJson(res, 404, { error: "Not found" });
+    // ─── Authenticated routes ───────────────────────────────────────
+    // Verify JWT for all API routes
+    await new Promise((resolve, reject) => {
+      auth.authMiddleware(req, res, (err) => {
+        if (err) reject(err);
+        else resolve();
+      });
+    });
+
+    // Route dispatch
+    const routeKey = `${req.method} ${url.pathname}`;
+    const authRoutes = {
+      "GET /api/auth/profile": handleGetProfile,
+      "PUT /api/auth/profile": handleUpdateProfile,
+      "POST /api/auth/logout": handleLogout,
+      "GET /api/assets": handleListAssets,
+      "POST /api/upload/image": handleUploadImage,
+      "POST /api/generate/pose-image": handleGeneratePoseImage,
+      "POST /api/generate/video": handleGenerateVideo,
+      "POST /api/generate/model": handleGenerateModel,
+      "GET /api/jobs": handleListJobs,
+      "GET /api/credits/balance": handleGetBalance,
+      "GET /api/credits/history": handleGetCreditHistory
+    };
+
+    if (authRoutes[routeKey]) {
+      await authRoutes[routeKey](req, res, url);
+      return;
+    }
+
+    // Parameterized route matching
+    const jobDetailMatch = url.pathname.match(/^\/api\/jobs\/([^/]+)$/);
+    if (req.method === "GET" && jobDetailMatch) {
+      req.params = { id: jobDetailMatch[1] };
+      await handleGetJob(req, res, url);
+      return;
+    }
+
+    const jobPollMatch = url.pathname.match(/^\/api\/jobs\/([^/]+)\/poll$/);
+    if (req.method === "POST" && jobPollMatch) {
+      req.params = { id: jobPollMatch[1] };
+      await handlePollJob(req, res, url);
+      return;
+    }
+
+    // ─── Admin routes ───────────────────────────────────────────────
+    if (req.user.role === "admin") {
+      const adminRoutes = {
+        "GET /api/admin/users": handleAdminListUsers,
+        "PUT /api/admin/users/:id/status": handleAdminUpdateUserStatus,
+        "POST /api/admin/users/:id/credits": handleAdminAddCredits,
+        "GET /api/admin/credits/overview": handleAdminCreditsOverview,
+        "GET /api/admin/providers": handleAdminListProviders,
+        "PUT /api/admin/providers/:id": handleAdminUpdateProvider,
+        "POST /api/admin/providers/:id/test": handleAdminTestProvider,
+        "GET /api/admin/audit-logs": handleAdminAuditLogs
+      };
+
+      if (adminRoutes[routeKey]) {
+        await adminRoutes[routeKey](req, res, url);
+        return;
+      }
+
+      // Admin parameterized routes
+      const adminUserMatch = url.pathname.match(/^\/api\/admin\/users\/([^/]+)\/(status|credits)$/);
+      if (adminUserMatch) {
+        req.params = { id: adminUserMatch[1], field: adminUserMatch[2] };
+        if (adminUserMatch[2] === "status") {
+          await handleAdminUpdateUserStatus(req, res, url);
+        } else if (adminUserMatch[2] === "credits") {
+          await handleAdminAddCredits(req, res, url);
+        }
+        return;
+      }
+
+      const adminProviderMatch = url.pathname.match(/^\/api\/admin\/providers\/([^/]+)$/);
+      if (adminProviderMatch) {
+        req.params = { id: adminProviderMatch[1] };
+        if (req.method === "PUT") await handleAdminUpdateProvider(req, res, url);
+        return;
+      }
+
+      const adminProviderTestMatch = url.pathname.match(/^\/api\/admin\/providers\/([^/]+)\/test$/);
+      if (adminProviderTestMatch) {
+        req.params = { id: adminProviderTestMatch[1] };
+        await handleAdminTestProvider(req, res, url);
+        return;
+      }
+    }
+
+    // Admin check for unauthorized admin routes
+    if (url.pathname.startsWith("/api/admin/") && req.user.role !== "admin") {
+      sendJson(res, 403, { error: "需要管理员权限" });
+      return;
+    }
+
+    sendJson(res, 404, { error: "Not found", path: url.pathname });
   } catch (error) {
     const status = error.statusCode || 500;
     sendJson(res, status, {
-      error: error.message || "Internal server error"
+      error: error.message || "Internal server error",
+      ...(error.balance !== undefined ? { balance: error.balance, cost: error.cost } : {})
     });
   }
 });
@@ -49,53 +152,616 @@ server.listen(config.port, () => {
   console.log(`AI character platform running at http://localhost:${config.port}`);
 });
 
-async function health(req, res) {
+// ═══════════════════════════════════════════════════════════════════════
+// PUBLIC ROUTES
+// ═══════════════════════════════════════════════════════════════════════
+
+async function handleHealth(req, res) {
   sendJson(res, 200, {
     ok: true,
     mockMode: config.mockMode,
+    encryptionEnabled: Boolean(process.env.ENCRYPTION_KEY),
     time: new Date().toISOString()
   });
 }
 
-async function listAssets(req, res) {
-  const assets = await storage.readAssets();
+async function handlePricing(req, res) {
+  sendJson(res, 200, credits.getPricing());
+}
+
+async function handleRegister(req, res) {
+  const payload = await readJson(req);
+  const result = auth.register(payload);
+  auth.auditLog({ userId: result.user.id, action: "register", ip: req.headers["x-forwarded-for"] || req.socket?.remoteAddress, userAgent: req.headers["user-agent"] });
+  sendJson(res, 201, result);
+}
+
+async function handleLogin(req, res) {
+  const payload = await readJson(req);
+  const result = auth.login(payload);
+  auth.auditLog({ userId: result.user.id, action: "login", ip: req.headers["x-forwarded-for"] || req.socket?.remoteAddress, userAgent: req.headers["user-agent"] });
+  sendJson(res, 200, result);
+}
+
+async function handleRefresh(req, res) {
+  const payload = await readJson(req);
+  if (!payload.refreshToken) {
+    return sendJson(res, 400, { error: "缺少 refreshToken" });
+  }
+  const result = auth.refreshAccessToken(payload.refreshToken);
+  sendJson(res, 200, result);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// AUTHENTICATED ROUTES
+// ═══════════════════════════════════════════════════════════════════════
+
+async function handleGetProfile(req, res) {
+  const profile = auth.getProfile(req.user.userId);
+  sendJson(res, 200, { user: profile });
+}
+
+async function handleUpdateProfile(req, res) {
+  const payload = await readJson(req);
+  const profile = auth.updateProfile(req.user.userId, payload);
+  sendJson(res, 200, { user: profile });
+}
+
+async function handleLogout(req, res) {
+  const payload = await readJson(req);
+  if (payload.refreshToken) {
+    auth.revokeRefreshToken(payload.refreshToken);
+  }
+  auth.auditLog({ userId: req.user.userId, action: "logout" });
+  sendJson(res, 200, { ok: true });
+}
+
+async function handleListAssets(req, res, url) {
+  const db = getDb();
+  const type = url.searchParams.get("type") || null;
+
+  let rows;
+  if (type) {
+    rows = db.prepare("SELECT * FROM assets WHERE user_id = ? AND type = ? ORDER BY created_at DESC").all(req.user.userId, type);
+  } else {
+    rows = db.prepare("SELECT * FROM assets WHERE user_id = ? ORDER BY created_at DESC").all(req.user.userId);
+  }
+
+  const assets = rows.map(parseAssetRow);
   sendJson(res, 200, { assets });
 }
 
-async function listProviderConfigs(req, res) {
-  const providersConfig = await providers.listProviderConfigs();
-  sendJson(res, 200, { providers: providersConfig });
-}
-
-async function updateProviderConfig(req, res) {
+async function handleUploadImage(req, res) {
   const payload = await readJson(req);
-  requireFields(payload, ["id"]);
-  const providerConfig = await providers.updateProviderConfig(payload.id, payload);
-  sendJson(res, 200, { provider: providerConfig });
-}
+  if (!payload.data) {
+    return sendJson(res, 400, { error: "缺少 data 字段（base64 图片数据）" });
+  }
 
-async function generatePoseImage(req, res) {
-  const payload = await readJson(req);
-  requireFields(payload, ["provider", "viewMode", "pose"]);
-  const asset = await providers.generatePoseImage(payload);
-  await storage.addAsset(asset);
+  const db = getDb();
+
+  // Parse base64
+  const match = payload.data.match(/^data:([^;]+);base64,(.+)$/);
+  const mimeType = match ? match[1] : (payload.mimeType || "image/png");
+  const buffer = match ? Buffer.from(match[2], "base64") : Buffer.from(payload.data, "base64");
+
+  const allowedTypes = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+  if (!allowedTypes.has(mimeType)) {
+    return sendJson(res, 400, { error: `不支持的图片格式：${mimeType}` });
+  }
+
+  const ext = { "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif" }[mimeType] || ".bin";
+  const id = crypto.randomUUID();
+  const fileName = `${id}${ext}`;
+
+  await fs.mkdir(config.uploadDir, { recursive: true });
+  await fs.writeFile(path.join(config.uploadDir, fileName), buffer);
+
+  const publicPath = `/uploads/${fileName}`;
+  const requestOrigin = getRequestOrigin(req);
+
+  const asset = {
+    id,
+    type: "image",
+    title: payload.title || payload.name || "上传图片",
+    description: "用户上传的角色参考图。",
+    tags: ["上传", "图片"],
+    status: "completed",
+    url: publicPath,
+    payload: { source: "upload", name: payload.name || fileName, mimeType, size: buffer.length }
+  };
+
+  db.prepare(`
+    INSERT INTO assets (id, user_id, type, title, description, tags, status, url, payload)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(asset.id, req.user.userId, asset.type, asset.title, asset.description, JSON.stringify(asset.tags), asset.status, asset.url, JSON.stringify(asset.payload));
+
   sendJson(res, 201, { asset });
 }
 
-async function generateVideo(req, res) {
+async function handleGeneratePoseImage(req, res) {
   const payload = await readJson(req);
-  requireFields(payload, ["ratio", "duration", "motion", "camera"]);
-  const asset = await providers.generateSeedanceVideo(payload);
-  await storage.addAsset(asset);
+  if (!payload.provider || !payload.viewMode || !payload.pose) {
+    return sendJson(res, 400, { error: "缺少必填字段：provider、viewMode、pose" });
+  }
+
+  // Check & deduct credits
+  const cost = credits.checkCredits(req.user.userId, "pose-image");
+  const db = getDb();
+
+  // Look up platform provider config
+  const providerConfig = db.prepare("SELECT * FROM platform_providers WHERE id = ? AND enabled = 1").get(payload.provider);
+
+  let asset;
+  if (providerConfig && providerConfig.api_key) {
+    // Real provider call
+    try {
+      const providerResult = await callProvider(providerConfig, "image", payload);
+      credits.deductCredits(req.user.userId, "pose-image", { description: `${providerConfig.name} 生成姿势图片` });
+
+      asset = {
+        id: crypto.randomUUID(),
+        type: "image",
+        title: `${poseLabels[payload.pose] || "自定义"}角色图`,
+        description: `${providerConfig.name} 生成，输入模式：${viewModeLabels[payload.viewMode] || payload.viewMode}。`,
+        tags: [providerConfig.name, viewModeLabels[payload.viewMode] || payload.viewMode, poseLabels[payload.pose] || payload.pose],
+        status: "completed",
+        providerJobId: providerResult.providerJobId,
+        providerResult: providerResult,
+        payload
+      };
+    } catch (error) {
+      credits.deductCredits(req.user.userId, "pose-image", { description: `${providerConfig.name} 生成姿势图片（失败）` });
+      throw error;
+    }
+  } else {
+    // Mock
+    await delay(450);
+    credits.deductCredits(req.user.userId, "pose-image", { description: "Mock 生成姿势图片" });
+
+    asset = {
+      id: crypto.randomUUID(),
+      type: "image",
+      title: `${poseLabels[payload.pose] || "自定义"}角色图`,
+      description: `${providerNames[payload.provider] || payload.provider} 生成，输入模式：${viewModeLabels[payload.viewMode] || payload.viewMode}。`,
+      tags: [providerNames[payload.provider] || payload.provider, viewModeLabels[payload.viewMode] || payload.viewMode, poseLabels[payload.pose] || payload.pose],
+      status: "completed",
+      providerJobId: `mock_image_${shortId()}`,
+      payload
+    };
+  }
+
+  db.prepare(`
+    INSERT INTO assets (id, user_id, type, title, description, tags, status, provider_job_id, provider_result, payload)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(asset.id, req.user.userId, asset.type, asset.title, asset.description, JSON.stringify(asset.tags), asset.status, asset.providerJobId || null, JSON.stringify(asset.providerResult || {}), JSON.stringify(asset.payload));
+
   sendJson(res, 201, { asset });
 }
 
-async function generateModel(req, res) {
+async function handleGenerateVideo(req, res) {
   const payload = await readJson(req);
-  requireFields(payload, ["provider", "format", "quality", "texture"]);
-  const asset = await providers.generateHunyuanModel(payload);
-  await storage.addAsset(asset);
+  if (!payload.ratio || !payload.duration || !payload.motion || !payload.camera) {
+    return sendJson(res, 400, { error: "缺少必填字段：ratio、duration、motion、camera" });
+  }
+
+  credits.checkCredits(req.user.userId, "video");
+  const db = getDb();
+  const providerConfig = db.prepare("SELECT * FROM platform_providers WHERE id = 'seedance' AND enabled = 1").get();
+
+  let asset;
+  if (providerConfig && providerConfig.api_key) {
+    try {
+      const providerResult = await callProvider(providerConfig, "video", payload);
+      credits.deductCredits(req.user.userId, "video", { description: "Seedance 视频生成" });
+
+      const jobId = crypto.randomUUID();
+      db.prepare(`
+        INSERT INTO jobs (id, user_id, type, provider_id, provider_job_id, status, payload)
+        VALUES (?, ?, 'seedance-video', 'seedance', ?, 'pending', ?)
+      `).run(jobId, req.user.userId, providerResult.providerJobId, JSON.stringify(payload));
+
+      asset = {
+        id: crypto.randomUUID(),
+        type: "video",
+        title: "Seedance 角色视频",
+        description: `${payload.ratio}，${payload.duration} 秒，镜头：${payload.camera}，运动：${payload.motion}。任务已提交，正在生成中。`,
+        tags: ["Seedance", payload.ratio, `${payload.duration}秒`],
+        status: "processing",
+        providerJobId: providerResult.providerJobId,
+        jobId,
+        payload
+      };
+    } catch (error) {
+      credits.deductCredits(req.user.userId, "video", { description: "Seedance 视频生成（失败）" });
+      throw error;
+    }
+  } else {
+    await delay(520);
+    credits.deductCredits(req.user.userId, "video", { description: "Mock 视频生成" });
+
+    asset = {
+      id: crypto.randomUUID(),
+      type: "video",
+      title: "Seedance 角色视频",
+      description: `${payload.ratio}，${payload.duration} 秒，镜头：${payload.camera}，运动：${payload.motion}。`,
+      tags: ["Seedance", payload.ratio, `${payload.duration}秒`],
+      status: "completed",
+      providerJobId: `mock_seedance_${shortId()}`,
+      payload
+    };
+  }
+
+  db.prepare(`
+    INSERT INTO assets (id, user_id, type, title, description, tags, status, provider_job_id, job_id, payload)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(asset.id, req.user.userId, asset.type, asset.title, asset.description, JSON.stringify(asset.tags), asset.status, asset.providerJobId || null, asset.jobId || null, JSON.stringify(asset.payload));
+
   sendJson(res, 201, { asset });
+}
+
+async function handleGenerateModel(req, res) {
+  const payload = await readJson(req);
+  if (!payload.provider || !payload.format || !payload.quality || !payload.texture) {
+    return sendJson(res, 400, { error: "缺少必填字段：provider、format、quality、texture" });
+  }
+
+  credits.checkCredits(req.user.userId, "model");
+  const db = getDb();
+  const providerConfig = db.prepare("SELECT * FROM platform_providers WHERE id = 'hunyuan' AND enabled = 1").get();
+
+  let asset;
+  if (providerConfig && providerConfig.api_key) {
+    try {
+      const providerResult = await callProvider(providerConfig, "model", payload);
+      credits.deductCredits(req.user.userId, "model", { description: "腾讯混元 3D 模型生成" });
+
+      const jobId = crypto.randomUUID();
+      db.prepare(`
+        INSERT INTO jobs (id, user_id, type, provider_id, provider_job_id, status, payload)
+        VALUES (?, ?, 'hunyuan-3d', 'hunyuan', ?, 'pending', ?)
+      `).run(jobId, req.user.userId, providerResult.providerJobId, JSON.stringify(payload));
+
+      asset = {
+        id: crypto.randomUUID(),
+        type: "model",
+        title: `角色模型.${payload.format}`,
+        description: `先由 ${providerNames[payload.provider] || payload.provider} 补齐多视角，再调用腾讯混元生成 ${(payload.format || "glb").toUpperCase()}。`,
+        tags: [providerNames[payload.provider] || payload.provider, "腾讯混元", (payload.format || "glb").toUpperCase(), payload.quality],
+        status: "processing",
+        providerJobId: providerResult.providerJobId,
+        jobId,
+        payload
+      };
+    } catch (error) {
+      credits.deductCredits(req.user.userId, "model", { description: "腾讯混元 3D 模型生成（失败）" });
+      throw error;
+    }
+  } else {
+    await delay(640);
+    credits.deductCredits(req.user.userId, "model", { description: "Mock 3D 模型生成" });
+
+    asset = {
+      id: crypto.randomUUID(),
+      type: "model",
+      title: `角色模型.${payload.format}`,
+      description: `先由 ${providerNames[payload.provider] || payload.provider} 补齐多视角，再调用腾讯混元生成 ${(payload.format || "glb").toUpperCase()}。`,
+      tags: [providerNames[payload.provider] || payload.provider, "腾讯混元", (payload.format || "glb").toUpperCase(), payload.quality],
+      status: "completed",
+      providerJobId: `mock_hunyuan_${shortId()}`,
+      payload
+    };
+  }
+
+  db.prepare(`
+    INSERT INTO assets (id, user_id, type, title, description, tags, status, provider_job_id, job_id, payload)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(asset.id, req.user.userId, asset.type, asset.title, asset.description, JSON.stringify(asset.tags), asset.status, asset.providerJobId || null, asset.jobId || null, JSON.stringify(asset.payload));
+
+  sendJson(res, 201, { asset });
+}
+
+async function handleListJobs(req, res, url) {
+  const db = getDb();
+  const status = url.searchParams.get("status") || null;
+
+  let rows;
+  if (status) {
+    rows = db.prepare("SELECT * FROM jobs WHERE user_id = ? AND status = ? ORDER BY created_at DESC").all(req.user.userId, status);
+  } else {
+    rows = db.prepare("SELECT * FROM jobs WHERE user_id = ? ORDER BY created_at DESC").all(req.user.userId);
+  }
+
+  sendJson(res, 200, { jobs: rows });
+}
+
+async function handleGetJob(req, res) {
+  const db = getDb();
+  const job = db.prepare("SELECT * FROM jobs WHERE id = ? AND user_id = ?").get(req.params.id, req.user.userId);
+  if (!job) return sendJson(res, 404, { error: "任务不存在" });
+  sendJson(res, 200, { job });
+}
+
+async function handlePollJob(req, res) {
+  const db = getDb();
+  const job = db.prepare("SELECT * FROM jobs WHERE id = ? AND user_id = ?").get(req.params.id, req.user.userId);
+  if (!job) return sendJson(res, 404, { error: "任务不存在" });
+
+  if (job.status === "succeeded" || job.status === "failed") {
+    return sendJson(res, 200, { completed: job.status === "succeeded", job });
+  }
+
+  // Increment poll count
+  db.prepare("UPDATE jobs SET poll_count = poll_count + 1, updated_at = datetime('now') WHERE id = ?").run(job.id);
+
+  // For now, return pending status (real polling logic would call provider here)
+  sendJson(res, 200, { completed: false, job: db.prepare("SELECT * FROM jobs WHERE id = ?").get(job.id) });
+}
+
+async function handleGetBalance(req, res) {
+  const balance = credits.getBalance(req.user.userId);
+  sendJson(res, 200, { balance });
+}
+
+async function handleGetCreditHistory(req, res, url) {
+  const limit = parseInt(url.searchParams.get("limit") || "50", 10);
+  const offset = parseInt(url.searchParams.get("offset") || "0", 10);
+  const result = credits.getTransactionHistory(req.user.userId, { limit, offset });
+  sendJson(res, 200, result);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// ADMIN ROUTES
+// ═══════════════════════════════════════════════════════════════════════
+
+async function handleAdminListUsers(req, res, url) {
+  const db = getDb();
+  const limit = parseInt(url.searchParams.get("limit") || "50", 10);
+  const offset = parseInt(url.searchParams.get("offset") || "0", 10);
+
+  const users = db.prepare(`
+    SELECT id, email, display_name, role, status, credits, created_at, last_login_at
+    FROM users ORDER BY created_at DESC LIMIT ? OFFSET ?
+  `).all(limit, offset);
+
+  const total = db.prepare("SELECT COUNT(*) as cnt FROM users").get().cnt;
+
+  sendJson(res, 200, { users, total, limit, offset });
+}
+
+async function handleAdminUpdateUserStatus(req, res) {
+  const payload = await readJson(req);
+  const db = getDb();
+
+  if (!["active", "suspended"].includes(payload.status)) {
+    return sendJson(res, 400, { error: "无效的状态，只支持 active 或 suspended" });
+  }
+
+  db.prepare("UPDATE users SET status = ?, updated_at = datetime('now') WHERE id = ?").run(payload.status, req.params.id);
+  auth.auditLog({ userId: req.user.userId, action: "admin.update_user_status", detail: { targetUserId: req.params.id, status: payload.status } });
+  sendJson(res, 200, { ok: true });
+}
+
+async function handleAdminAddCredits(req, res) {
+  const payload = await readJson(req);
+  if (!payload.amount || payload.amount <= 0) {
+    return sendJson(res, 400, { error: "充值金额必须大于 0" });
+  }
+
+  const result = credits.addCredits(req.params.id, payload.amount, {
+    type: "charge",
+    description: payload.description || `管理员充值 ${payload.amount} 积分`
+  });
+
+  auth.auditLog({ userId: req.user.userId, action: "admin.add_credits", detail: { targetUserId: req.params.id, amount: payload.amount } });
+  sendJson(res, 200, result);
+}
+
+async function handleAdminCreditsOverview(req, res) {
+  const overview = credits.getCreditsOverview();
+  sendJson(res, 200, overview);
+}
+
+async function handleAdminListProviders(req, res) {
+  const db = getDb();
+  const providers = db.prepare("SELECT * FROM platform_providers ORDER BY category, id").all();
+
+  // Mask API keys (handle encrypted values that start with "enc:")
+  const safe = providers.map((p) => ({
+    ...p,
+    api_key: maskSecret(p.api_key),
+    has_api_key: Boolean(p.api_key),
+    secret_key: maskSecret(p.secret_key),
+    has_secret_key: Boolean(p.secret_key)
+  }));
+
+  sendJson(res, 200, { providers: safe });
+}
+
+async function handleAdminUpdateProvider(req, res) {
+  const payload = await readJson(req);
+  const db = getDb();
+  const id = req.params.id;
+
+  const existing = db.prepare("SELECT * FROM platform_providers WHERE id = ?").get(id);
+  if (!existing) return sendJson(res, 404, { error: "供应商不存在" });
+
+  const fields = [];
+  const values = [];
+
+  for (const key of ["endpoint", "method", "request_mode", "auth_type", "model", "response_asset_url_path", "extra_headers", "enabled", "cost_per_call"]) {
+    if (payload[key] !== undefined) {
+      fields.push(`${key} = ?`);
+      values.push(typeof payload[key] === "object" ? JSON.stringify(payload[key]) : payload[key]);
+    }
+  }
+
+  // Only update api_key/secret_id/secret_key if provided and non-empty
+  const { ensureEncrypted } = require("./crypto");
+  if (payload.api_key && payload.api_key.trim()) {
+    fields.push("api_key = ?");
+    values.push(ensureEncrypted(payload.api_key.trim()));
+  }
+  if (payload.secret_id && payload.secret_id.trim()) {
+    fields.push("secret_id = ?");
+    values.push(ensureEncrypted(payload.secret_id.trim()));
+  }
+  if (payload.secret_key && payload.secret_key.trim()) {
+    fields.push("secret_key = ?");
+    values.push(ensureEncrypted(payload.secret_key.trim()));
+  }
+
+  if (fields.length === 0) return sendJson(res, 400, { error: "没有需要更新的字段" });
+
+  fields.push("updated_at = datetime('now')");
+  values.push(id);
+
+  db.prepare(`UPDATE platform_providers SET ${fields.join(", ")} WHERE id = ?`).run(...values);
+
+  auth.auditLog({ userId: req.user.userId, action: "admin.update_provider", detail: { providerId: id } });
+  sendJson(res, 200, { ok: true });
+}
+
+async function handleAdminTestProvider(req, res) {
+  const db = getDb();
+  const provider = db.prepare("SELECT * FROM platform_providers WHERE id = ?").get(req.params.id);
+  if (!provider) return sendJson(res, 404, { error: "供应商不存在" });
+  if (!provider.enabled || !provider.api_key) {
+    return sendJson(res, 200, { success: false, message: "供应商未启用或未配置 API Key" });
+  }
+
+  // Simple connectivity test
+  try {
+    const { ensureDecrypted } = require("./crypto");
+    const apiKey = ensureDecrypted(provider.api_key);
+    const endpoint = provider.endpoint.replace("{model}", encodeURIComponent(provider.model || ""));
+    const headers = { "Content-Type": "application/json" };
+    if (provider.auth_type === "bearer") headers.Authorization = `Bearer ${apiKey}`;
+    if (provider.auth_type === "x-api-key") headers["x-api-key"] = apiKey;
+    if (provider.auth_type === "x-goog-api-key") headers["x-goog-api-key"] = apiKey;
+    // TC3 auth cannot be tested with a simple POST — skip for now
+    if (provider.auth_type === "tc3-hmac-sha256") {
+      return sendJson(res, 200, { success: true, message: "TC3-HMAC-SHA256 认证模式，无法直接测试，请确认 SecretId/SecretKey 已正确配置" });
+    }
+
+    const response = await fetch(endpoint, { method: "POST", headers, body: JSON.stringify({ model: provider.model, prompt: "test" }), signal: AbortSignal.timeout(10000) });
+    sendJson(res, 200, { success: response.ok, message: `HTTP ${response.status}`, status: response.status });
+  } catch (error) {
+    sendJson(res, 200, { success: false, message: error.message });
+  }
+}
+
+async function handleAdminAuditLogs(req, res, url) {
+  const db = getDb();
+  const limit = parseInt(url.searchParams.get("limit") || "100", 10);
+  const offset = parseInt(url.searchParams.get("offset") || "0", 10);
+
+  const logs = db.prepare("SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT ? OFFSET ?").all(limit, offset);
+  const total = db.prepare("SELECT COUNT(*) as cnt FROM audit_logs").get().cnt;
+
+  sendJson(res, 200, { logs, total, limit, offset });
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// HELPERS
+// ═══════════════════════════════════════════════════════════════════════
+
+const poseLabels = { stand: "站立展示", walk: "行走动态", action: "战斗姿态", sit: "坐姿", custom: "自定义姿势" };
+const viewModeLabels = { multi: "多视角", single: "单视角", auto: "自动识别" };
+const providerNames = { doubao: "豆包图像生成", gpt: "GPT Image", nanobanana: "Nano Banana", seedance: "Seedance", hunyuan: "腾讯混元 3D" };
+
+function parseAssetRow(row) {
+  return {
+    ...row,
+    tags: JSON.parse(row.tags || "[]"),
+    payload: JSON.parse(row.payload || "{}"),
+    provider_result: JSON.parse(row.provider_result || "null")
+  };
+}
+
+/**
+ * Extract a nested value from an object using a dot-path like "data.0.url" or "Response.JobId".
+ */
+function extractNestedValue(obj, dotPath) {
+  if (!dotPath || !obj) return null;
+  const keys = dotPath.split(".");
+  let current = obj;
+  for (const key of keys) {
+    if (current == null) return null;
+    // Handle numeric array indices
+    const numKey = Number(key);
+    if (!isNaN(numKey) && Array.isArray(current)) {
+      current = current[numKey];
+    } else {
+      current = current[key];
+    }
+  }
+  return current ?? null;
+}
+
+async function callProvider(providerConfig, kind, payload) {
+  const { ensureDecrypted } = require("./crypto");
+  const apiKey = ensureDecrypted(providerConfig.api_key);
+  const secretId = ensureDecrypted(providerConfig.secret_id);
+  const secretKey = ensureDecrypted(providerConfig.secret_key);
+
+  const endpoint = providerConfig.endpoint.replace("{model}", encodeURIComponent(providerConfig.model || ""));
+  const headers = { "Content-Type": "application/json" };
+  if (providerConfig.auth_type === "bearer") headers.Authorization = `Bearer ${apiKey}`;
+  if (providerConfig.auth_type === "x-api-key") headers["x-api-key"] = apiKey;
+  if (providerConfig.auth_type === "x-goog-api-key") headers["x-goog-api-key"] = apiKey;
+
+  let body = buildProviderBody(providerConfig, kind, payload);
+  let bodyStr = JSON.stringify(body);
+
+  // TC3-HMAC-SHA256 signing for Tencent Cloud APIs (Hunyuan)
+  if (providerConfig.auth_type === "tc3-hmac-sha256" && secretId && secretKey) {
+    try {
+      const signTc3 = require("./tc3-signer").signTc3;
+      const signed = signTc3({
+        secretId: secretId,
+        secretKey: secretKey,
+        endpoint: new URL(endpoint).hostname,
+        action: body.Action || "SubmitHunyuanTo3DJob",
+        version: body.Version || "2023-09-01",
+        payload: body
+      });
+      Object.assign(headers, signed.headers);
+      bodyStr = signed.body;
+    } catch (signErr) {
+      console.error("TC3 signing failed:", signErr.message);
+      // Fall through — will likely fail at the provider, but won't crash
+    }
+  }
+
+  const response = await fetch(endpoint, { method: providerConfig.method || "POST", headers, body: bodyStr, signal: AbortSignal.timeout(60000) });
+  const text = await response.text();
+
+  if (!response.ok) {
+    const error = new Error(`供应商 ${providerConfig.name} 返回错误（HTTP ${response.status}）`);
+    error.statusCode = 502;
+    throw error;
+  }
+
+  const parsed = JSON.parse(text || "{}");
+
+  // Extract asset URL using provider's response_asset_url_path (e.g., "data.0.url" or "candidates.0.content.parts.1.inlineData.data")
+  let assetUrl = null;
+  if (providerConfig.response_asset_url_path) {
+    assetUrl = extractNestedValue(parsed, providerConfig.response_asset_url_path);
+  }
+
+  return { providerJobId: parsed.id || `provider_${shortId()}`, assetUrl, raw: parsed };
+}
+
+function buildProviderBody(providerConfig, kind, payload) {
+  switch (providerConfig.request_mode) {
+    case "openai-image": return { model: providerConfig.model, prompt: payload.prompt || "生成角色图片", size: "1024x1024" };
+    case "volcengine-seedream-image": return { model: providerConfig.model, prompt: payload.prompt || "生成角色图片", response_format: "url", size: "2K" };
+    case "gemini-image": return { contents: [{ parts: [{ text: payload.prompt || "生成角色图片" }] }], generationConfig: { responseModalities: ["TEXT", "IMAGE"] } };
+    case "volcengine-seedance-task": return { model: providerConfig.model, content: [{ type: "text", text: payload.prompt || "角色自然运动" }], duration: Number(payload.duration || 5), ratio: payload.ratio || "16:9" };
+    case "tencent-hunyuan3d": return { Action: "SubmitHunyuanTo3DJob", Version: "2023-09-01", Model: providerConfig.model, Prompt: payload.prompt || "生成角色 3D 模型", ResultFormat: (payload.format || "glb").toUpperCase(), Quality: payload.quality || "preview", Texture: payload.texture || "pbr" };
+    default: return { kind, model: providerConfig.model, ...payload };
+  }
 }
 
 async function serveStatic(requestPath, res) {
@@ -103,29 +769,16 @@ async function serveStatic(requestPath, res) {
   const decoded = decodeURIComponent(safePath);
   const filePath = path.normalize(path.join(config.publicDir, decoded));
 
-  if (!filePath.startsWith(config.publicDir)) {
-    sendJson(res, 403, { error: "Forbidden" });
-    return;
-  }
+  if (!filePath.startsWith(config.publicDir)) return sendJson(res, 403, { error: "Forbidden" });
 
   try {
     const stat = await fs.stat(filePath);
-    if (!stat.isFile()) {
-      sendJson(res, 404, { error: "Not found" });
-      return;
-    }
-
+    if (!stat.isFile()) return sendJson(res, 404, { error: "Not found" });
     const content = await fs.readFile(filePath);
-    res.writeHead(200, {
-      "Content-Type": contentType(filePath),
-      "Cache-Control": "no-store"
-    });
+    res.writeHead(200, { "Content-Type": contentType(filePath), "Cache-Control": "no-store" });
     res.end(content);
   } catch (error) {
-    if (error.code === "ENOENT") {
-      sendJson(res, 404, { error: "Not found" });
-      return;
-    }
+    if (error.code === "ENOENT") return sendJson(res, 404, { error: "Not found" });
     throw error;
   }
 }
@@ -135,55 +788,39 @@ async function readJson(req) {
   for await (const chunk of req) chunks.push(chunk);
   const raw = Buffer.concat(chunks).toString("utf8");
   if (!raw) return {};
-
-  try {
-    return JSON.parse(raw);
-  } catch (error) {
-    error.statusCode = 400;
-    error.message = "Invalid JSON body";
-    throw error;
-  }
+  try { return JSON.parse(raw); } catch { const e = new Error("Invalid JSON body"); e.statusCode = 400; throw e; }
 }
 
-function requireFields(payload, fields) {
-  const missing = fields.filter((field) => !payload[field]);
-  if (!missing.length) return;
-
-  const error = new Error(`Missing required fields: ${missing.join(", ")}`);
-  error.statusCode = 400;
-  throw error;
+function getRequestOrigin(req) {
+  const host = req.headers.host || `localhost:${config.port}`;
+  const protocol = req.headers["x-forwarded-proto"] || "http";
+  return `${protocol}://${host}`;
 }
+
+function shortId() { return crypto.randomUUID().split("-")[0]; }
+
+/**
+ * Mask a secret value for display. Handles both plaintext and encrypted ("enc:...") values.
+ */
+function maskSecret(value) {
+  if (!value) return "";
+  if (value.startsWith("enc:")) return "enc:****";
+  return `${value.slice(0, 4)}****${value.slice(-4)}`;
+}
+function delay(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
 function sendJson(res, status, body) {
-  res.writeHead(status, {
-    "Content-Type": "application/json; charset=utf-8",
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET,POST,PUT,OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type,Authorization"
-  });
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET,POST,PUT,OPTIONS", "Access-Control-Allow-Headers": "Content-Type,Authorization" });
   res.end(JSON.stringify(body));
 }
 
 function sendOptions(res) {
-  res.writeHead(204, {
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET,POST,PUT,OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type,Authorization"
-  });
+  res.writeHead(204, { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET,POST,PUT,OPTIONS", "Access-Control-Allow-Headers": "Content-Type,Authorization" });
   res.end();
 }
 
 function contentType(filePath) {
   const ext = path.extname(filePath).toLowerCase();
-  const types = {
-    ".html": "text/html; charset=utf-8",
-    ".css": "text/css; charset=utf-8",
-    ".js": "text/javascript; charset=utf-8",
-    ".json": "application/json; charset=utf-8",
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".svg": "image/svg+xml"
-  };
+  const types = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".json": "application/json; charset=utf-8", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml", ".glb": "model/gltf-binary", ".mp4": "video/mp4" };
   return types[ext] || "application/octet-stream";
 }

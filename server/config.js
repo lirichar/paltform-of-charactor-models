@@ -7,7 +7,11 @@ const config = {
   rootDir,
   publicDir: rootDir,
   dataDir: path.join(rootDir, "data"),
+  uploadDir: path.join(rootDir, "uploads"),
   mockMode: process.env.MOCK_MODE !== "false",
+  encryptionEnabled: Boolean(process.env.ENCRYPTION_KEY),
+  pollInterval: Number(process.env.POLL_INTERVAL || 5000),
+  pollMaxAttempts: Number(process.env.POLL_MAX_ATTEMPTS || 120),
   providers: {
     doubao: {
       name: "豆包图像生成",
@@ -32,7 +36,9 @@ const config = {
     hunyuan: {
       name: "腾讯混元 3D",
       endpoint: process.env.HUNYUAN_3D_ENDPOINT || "",
-      apiKey: process.env.HUNYUAN_API_KEY || ""
+      apiKey: process.env.HUNYUAN_API_KEY || "",
+      secretId: process.env.HUNYUAN_SECRET_ID || "",
+      secretKey: process.env.HUNYUAN_SECRET_KEY || ""
     }
   }
 };
