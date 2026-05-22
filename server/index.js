@@ -287,6 +287,9 @@ async function handleGeneratePoseImage(req, res) {
   // Check & deduct credits
   const cost = credits.checkCredits(req.user.userId, "pose-image");
   const db = getDb();
+  const isNaiwaWorkflow = payload.workflow === "naiwa-character-transfer";
+  const imageTitle = isNaiwaWorkflow ? `${poseLabels[payload.pose] || "定制"}奶娃图` : `${poseLabels[payload.pose] || "自定义"}角色图`;
+  const imageDescriptionSuffix = isNaiwaWorkflow ? "已融合角色特征与奶娃参考风格。" : "";
 
   // Look up platform provider config
   const providerConfig = db.prepare("SELECT * FROM platform_providers WHERE id = ? AND enabled = 1").get(payload.provider);
@@ -296,34 +299,34 @@ async function handleGeneratePoseImage(req, res) {
     // Real provider call
     try {
       const providerResult = await callProvider(providerConfig, "image", payload);
-      credits.deductCredits(req.user.userId, "pose-image", { description: `${providerConfig.name} 生成姿势图片` });
+      credits.deductCredits(req.user.userId, "pose-image", { description: `${providerConfig.name} 生成${isNaiwaWorkflow ? "奶娃图片" : "图片"}` });
 
       asset = {
         id: crypto.randomUUID(),
         type: "image",
-        title: `${poseLabels[payload.pose] || "自定义"}角色图`,
-        description: `${providerConfig.name} 生成，输入模式：${viewModeLabels[payload.viewMode] || payload.viewMode}。`,
-        tags: [providerConfig.name, viewModeLabels[payload.viewMode] || payload.viewMode, poseLabels[payload.pose] || payload.pose],
+        title: imageTitle,
+        description: `${providerConfig.name} 生成，输入模式：${viewModeLabels[payload.viewMode] || payload.viewMode}。${imageDescriptionSuffix}`,
+        tags: [providerConfig.name, isNaiwaWorkflow ? "奶娃" : "角色", viewModeLabels[payload.viewMode] || payload.viewMode, poseLabels[payload.pose] || payload.pose],
         status: "completed",
         providerJobId: providerResult.providerJobId,
         providerResult: providerResult,
         payload
       };
     } catch (error) {
-      credits.deductCredits(req.user.userId, "pose-image", { description: `${providerConfig.name} 生成姿势图片（失败）` });
+      credits.deductCredits(req.user.userId, "pose-image", { description: `${providerConfig.name} 生成${isNaiwaWorkflow ? "奶娃图片" : "图片"}（失败）` });
       throw error;
     }
   } else {
     // Mock
     await delay(450);
-    credits.deductCredits(req.user.userId, "pose-image", { description: "Mock 生成姿势图片" });
+    credits.deductCredits(req.user.userId, "pose-image", { description: `Mock 生成${isNaiwaWorkflow ? "奶娃图片" : "图片"}` });
 
     asset = {
       id: crypto.randomUUID(),
       type: "image",
-      title: `${poseLabels[payload.pose] || "自定义"}角色图`,
-      description: `${providerNames[payload.provider] || payload.provider} 生成，输入模式：${viewModeLabels[payload.viewMode] || payload.viewMode}。`,
-      tags: [providerNames[payload.provider] || payload.provider, viewModeLabels[payload.viewMode] || payload.viewMode, poseLabels[payload.pose] || payload.pose],
+      title: imageTitle,
+      description: `${providerNames[payload.provider] || payload.provider} 生成，输入模式：${viewModeLabels[payload.viewMode] || payload.viewMode}。${imageDescriptionSuffix}`,
+      tags: [providerNames[payload.provider] || payload.provider, isNaiwaWorkflow ? "奶娃" : "角色", viewModeLabels[payload.viewMode] || payload.viewMode, poseLabels[payload.pose] || payload.pose],
       status: "completed",
       providerJobId: `mock_image_${shortId()}`,
       payload
@@ -343,9 +346,15 @@ async function handleGenerateVideo(req, res) {
   if (!payload.ratio || !payload.duration || !payload.motion || !payload.camera) {
     return sendJson(res, 400, { error: "缺少必填字段：ratio、duration、motion、camera" });
   }
+  if (!Array.isArray(payload.assetIds) || payload.assetIds.length === 0) {
+    return sendJson(res, 400, { error: "视频生成必须从资产库选择奶娃图片素材" });
+  }
 
   credits.checkCredits(req.user.userId, "video");
   const db = getDb();
+  if (!allAssetsBelongToUser(db, payload.assetIds, req.user.userId, "image")) {
+    return sendJson(res, 400, { error: "请选择资产库中属于当前账号的奶娃图片素材" });
+  }
   const providerConfig = db.prepare("SELECT * FROM platform_providers WHERE id = 'seedance' AND enabled = 1").get();
 
   let asset;
@@ -404,9 +413,15 @@ async function handleGenerateModel(req, res) {
   if (!payload.provider || !payload.format || !payload.quality || !payload.texture) {
     return sendJson(res, 400, { error: "缺少必填字段：provider、format、quality、texture" });
   }
+  if (!Array.isArray(payload.assetIds) || payload.assetIds.length === 0) {
+    return sendJson(res, 400, { error: "3D 模型生成必须从资产库选择奶娃图片素材" });
+  }
 
   credits.checkCredits(req.user.userId, "model");
   const db = getDb();
+  if (!allAssetsBelongToUser(db, payload.assetIds, req.user.userId, "image")) {
+    return sendJson(res, 400, { error: "请选择资产库中属于当前账号的奶娃图片素材" });
+  }
   const providerConfig = db.prepare("SELECT * FROM platform_providers WHERE id = 'hunyuan' AND enabled = 1").get();
 
   let asset;
@@ -665,9 +680,20 @@ async function handleAdminAuditLogs(req, res, url) {
 // HELPERS
 // ═══════════════════════════════════════════════════════════════════════
 
-const poseLabels = { stand: "站立展示", walk: "行走动态", action: "战斗姿态", sit: "坐姿", custom: "自定义姿势" };
-const viewModeLabels = { multi: "多视角", single: "单视角", auto: "自动识别" };
+const poseLabels = { stand: "标准奶娃", walk: "动态奶娃", action: "主题动作", sit: "坐姿奶娃", custom: "自定义奶娃" };
+const viewModeLabels = { multi: "多图特征融合", single: "单图特征提取", auto: "自动识别" };
 const providerNames = { doubao: "豆包图像生成", gpt: "GPT Image", nanobanana: "Nano Banana", seedance: "Seedance", hunyuan: "腾讯混元 3D" };
+
+function allAssetsBelongToUser(db, assetIds, userId, type = null) {
+  if (!Array.isArray(assetIds) || assetIds.length === 0) return false;
+  const uniqueIds = [...new Set(assetIds.filter(Boolean))];
+  if (!uniqueIds.length) return false;
+  const placeholders = uniqueIds.map(() => "?").join(",");
+  const params = type ? [userId, type, ...uniqueIds] : [userId, ...uniqueIds];
+  const where = type ? `user_id = ? AND type = ? AND id IN (${placeholders})` : `user_id = ? AND id IN (${placeholders})`;
+  const row = db.prepare(`SELECT COUNT(*) as cnt FROM assets WHERE ${where}`).get(...params);
+  return row.cnt === uniqueIds.length;
+}
 
 function parseAssetRow(row) {
   return {
@@ -755,9 +781,9 @@ async function callProvider(providerConfig, kind, payload) {
 
 function buildProviderBody(providerConfig, kind, payload) {
   switch (providerConfig.request_mode) {
-    case "openai-image": return { model: providerConfig.model, prompt: payload.prompt || "生成角色图片", size: "1024x1024" };
-    case "volcengine-seedream-image": return { model: providerConfig.model, prompt: payload.prompt || "生成角色图片", response_format: "url", size: "2K" };
-    case "gemini-image": return { contents: [{ parts: [{ text: payload.prompt || "生成角色图片" }] }], generationConfig: { responseModalities: ["TEXT", "IMAGE"] } };
+    case "openai-image": return { model: providerConfig.model, prompt: payload.prompt || "生成带有角色特征的奶娃图片", size: "1024x1024" };
+    case "volcengine-seedream-image": return { model: providerConfig.model, prompt: payload.prompt || "生成带有角色特征的奶娃图片", response_format: "url", size: "2K" };
+    case "gemini-image": return { contents: [{ parts: [{ text: payload.prompt || "生成带有角色特征的奶娃图片" }] }], generationConfig: { responseModalities: ["TEXT", "IMAGE"] } };
     case "volcengine-seedance-task": return { model: providerConfig.model, content: [{ type: "text", text: payload.prompt || "角色自然运动" }], duration: Number(payload.duration || 5), ratio: payload.ratio || "16:9" };
     case "tencent-hunyuan3d": return { Action: "SubmitHunyuanTo3DJob", Version: "2023-09-01", Model: providerConfig.model, Prompt: payload.prompt || "生成角色 3D 模型", ResultFormat: (payload.format || "glb").toUpperCase(), Quality: payload.quality || "preview", Texture: payload.texture || "pbr" };
     default: return { kind, model: providerConfig.model, ...payload };
@@ -788,7 +814,13 @@ async function readJson(req) {
   for await (const chunk of req) chunks.push(chunk);
   const raw = Buffer.concat(chunks).toString("utf8");
   if (!raw) return {};
-  try { return JSON.parse(raw); } catch { const e = new Error("Invalid JSON body"); e.statusCode = 400; throw e; }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    const e = new Error("Invalid JSON body");
+    e.statusCode = 400;
+    throw e;
+  }
 }
 
 function getRequestOrigin(req) {
@@ -807,20 +839,43 @@ function maskSecret(value) {
   if (value.startsWith("enc:")) return "enc:****";
   return `${value.slice(0, 4)}****${value.slice(-4)}`;
 }
+
 function delay(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
 function sendJson(res, status, body) {
-  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET,POST,PUT,OPTIONS", "Access-Control-Allow-Headers": "Content-Type,Authorization" });
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET,POST,PUT,OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type,Authorization"
+  });
   res.end(JSON.stringify(body));
 }
 
 function sendOptions(res) {
-  res.writeHead(204, { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET,POST,PUT,OPTIONS", "Access-Control-Allow-Headers": "Content-Type,Authorization" });
+  res.writeHead(204, {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET,POST,PUT,OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type,Authorization"
+  });
   res.end();
 }
 
 function contentType(filePath) {
   const ext = path.extname(filePath).toLowerCase();
-  const types = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".json": "application/json; charset=utf-8", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml", ".glb": "model/gltf-binary", ".mp4": "video/mp4" };
+  const types = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml",
+    ".glb": "model/gltf-binary",
+    ".mp4": "video/mp4"
+  };
   return types[ext] || "application/octet-stream";
 }

@@ -3,8 +3,8 @@
   const TOKEN_KEY = "ai-platform-token";
   const REFRESH_KEY = "ai-platform-refresh";
 
-  const poseNames = { stand: "站立展示", walk: "行走动态", action: "战斗姿态", sit: "坐姿", custom: "自定义姿势" };
-  const viewModeNames = { multi: "多视角", single: "单视角", auto: "自动识别" };
+  const poseNames = { stand: "标准奶娃", walk: "动态奶娃", action: "主题动作", sit: "坐姿奶娃", custom: "自定义奶娃" };
+  const viewModeNames = { multi: "多图特征融合", single: "单图特征提取", auto: "自动识别" };
   const providerNames = { doubao: "豆包图像生成", gpt: "GPT Image", nanobanana: "Nano Banana" };
   const POLL_INTERVAL = 5000;
 
@@ -13,7 +13,8 @@
     pose: "stand",
     user: null,
     assets: [],
-    uploads: { pose: [], video: [], model: [] },
+    uploads: { pose: [], naiwa: [], video: [], model: [] },
+    selectedAssets: { video: [], model: [] },
     pollingTimers: {}
   };
 
@@ -86,6 +87,7 @@
     bindNavigation();
     bindOptionGroup("poseOptions", (v) => { state.pose = v; });
     bindUpload("poseFiles", "poseThumbs", "pose");
+    bindUpload("naiwaFiles", "naiwaThumbs", "naiwa");
     bindUpload("videoFiles", "videoThumbs", "video");
     bindUpload("modelFiles", "modelThumbs", "model");
     bindDropzones();
@@ -251,6 +253,7 @@
     document.querySelectorAll(".dropzone").forEach((zone) => {
       const bucket = zone.dataset.dropzone;
       const input = zone.querySelector("input");
+      if (!input) return;
       const targetId = `${bucket}Thumbs`;
       zone.addEventListener("dragover", (e) => { e.preventDefault(); zone.classList.add("is-dragging"); });
       zone.addEventListener("dragleave", () => zone.classList.remove("is-dragging"));
@@ -277,14 +280,29 @@
 
   async function generatePose() {
     if (!state.uploads.pose.length) return showToast("请先上传角色图片");
+    if (!state.uploads.naiwa.length) return showToast("请上传对应的奶娃参考图片");
     const button = document.getElementById("generatePose");
     const status = document.getElementById("poseStatus");
     setBusy(button, true, "生成中...");
     status.textContent = "生成中";
 
     try {
-      const uploadedIds = await uploadFiles(state.uploads.pose);
-      const resp = await apiFetch("/api/generate/pose-image", { method: "POST", body: JSON.stringify({ provider: valueOf("poseProvider"), viewMode: valueOf("poseViewMode"), pose: state.pose, prompt: valueOf("posePrompt"), assetIds: uploadedIds }) });
+      const characterAssetIds = await uploadFiles(state.uploads.pose, "角色图片");
+      const naiwaAssetIds = await uploadFiles(state.uploads.naiwa, "奶娃参考图");
+      const defaultPrompt = "根据角色图片提取五官、发型、服饰、配色和标志性特征，并融合到对应奶娃参考图的比例、风格和材质中，生成带有角色特征的奶娃图片。";
+      const resp = await apiFetch("/api/generate/pose-image", {
+        method: "POST",
+        body: JSON.stringify({
+          provider: valueOf("poseProvider"),
+          viewMode: valueOf("poseViewMode"),
+          pose: state.pose,
+          prompt: valueOf("posePrompt") || defaultPrompt,
+          assetIds: [...characterAssetIds, ...naiwaAssetIds],
+          characterAssetIds,
+          naiwaAssetIds,
+          workflow: "naiwa-character-transfer"
+        })
+      });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || "生成失败");
 
@@ -292,12 +310,12 @@
       if (data.asset.cost || data.balance !== undefined) refreshBalance();
       renderGenerated("posePreview", data.asset);
       status.textContent = "已完成";
-      showToast("姿势图片已生成！");
+      showToast("奶娃图片已生成！请从资产库选择它继续制作视频或 3D 模型。");
     } catch (err) {
       status.textContent = "失败";
       showToast(`生成失败：${err.message}`);
     } finally {
-      setBusy(button, false, "生成姿势图片");
+      setBusy(button, false, "生成奶娃图片（1 积分）");
     }
   }
 
@@ -308,9 +326,8 @@
     status.textContent = "生成中";
 
     try {
-      const uploadedIds = await uploadFiles(state.uploads.video);
-      const imageAssets = state.assets.filter((a) => a.type === "image");
-      const allIds = [...uploadedIds, ...imageAssets.map((a) => a.id)];
+      const allIds = state.selectedAssets.video;
+      if (!allIds.length) throw new Error("请先从资产库选择奶娃图片作为视频素材");
 
       const resp = await apiFetch("/api/generate/video", { method: "POST", body: JSON.stringify({ assetIds: allIds, ratio: valueOf("videoRatio"), duration: valueOf("videoDuration"), motion: valueOf("videoMotion"), camera: valueOf("videoCamera"), prompt: valueOf("videoPrompt") }) });
       const data = await resp.json();
@@ -344,9 +361,8 @@
     renderPipeline("running-mv");
 
     try {
-      const uploadedIds = await uploadFiles(state.uploads.model);
-      const imageAssets = state.assets.filter((a) => a.type === "image");
-      const allIds = [...uploadedIds, ...imageAssets.map((a) => a.id)];
+      const allIds = state.selectedAssets.model;
+      if (!allIds.length) throw new Error("请先从资产库选择奶娃图片作为模型素材");
 
       const resp = await apiFetch("/api/generate/model", { method: "POST", body: JSON.stringify({ assetIds: allIds, provider: valueOf("modelProvider"), format: valueOf("modelFormat"), quality: valueOf("modelQuality"), texture: valueOf("modelTexture"), prompt: valueOf("modelPrompt") }) });
       const data = await resp.json();
@@ -378,13 +394,13 @@
   // FILE UPLOAD & POLLING
   // ═══════════════════════════════════════════════════════════════════
 
-  async function uploadFiles(files) {
+  async function uploadFiles(files, titlePrefix = "上传图片") {
     if (!files.length) return [];
     const ids = [];
     for (const file of files) {
       try {
         const base64 = await fileToBase64(file);
-        const resp = await apiFetch("/api/upload/image", { method: "POST", body: JSON.stringify({ data: base64, name: file.name, mimeType: file.type, title: file.name }) });
+        const resp = await apiFetch("/api/upload/image", { method: "POST", body: JSON.stringify({ data: base64, name: file.name, mimeType: file.type, title: `${titlePrefix}：${file.name}` }) });
         if (resp.ok) { const d = await resp.json(); if (d.asset?.id) ids.push(d.asset.id); }
       } catch (err) { console.warn(`Upload failed: ${file.name}`, err); }
     }
@@ -505,10 +521,37 @@
     return `<button type="button" data-preview="${asset.id}">预览</button>`;
   }
 
+  function selectAssetForWorkflow(workflow, assetId) {
+    const asset = state.assets.find((a) => a.id === assetId && a.type === "image");
+    if (!asset) return;
+    state.selectedAssets[workflow] = [assetId];
+    renderSelectedAssetThumbs(`${workflow}Thumbs`, state.selectedAssets[workflow]);
+  }
+
+  function renderSelectedAssetThumbs(targetId, assetIds) {
+    const target = document.getElementById(targetId);
+    if (!target) return;
+    const selected = assetIds.map((id) => state.assets.find((a) => a.id === id)).filter(Boolean);
+    target.innerHTML = selected.map((asset) => `
+      <div class="thumb selected-asset">
+        ${asset.url ? `<img src="${escapeHtml(asset.url)}" alt="${escapeHtml(asset.title)}" />` : ""}
+        <span>${escapeHtml(asset.title)}</span>
+      </div>
+    `).join("");
+  }
+
   function bindAssetActions() {
     const grid = document.getElementById("assetGrid");
-    grid?.querySelectorAll("[data-use-video]").forEach((b) => b.addEventListener("click", () => { setPage("video"); showToast("已将该图片作为视频生成参考。"); }));
-    grid?.querySelectorAll("[data-use-model]").forEach((b) => b.addEventListener("click", () => { setPage("model"); showToast("已将该图片作为模型生成参考。"); }));
+    grid?.querySelectorAll("[data-use-video]").forEach((b) => b.addEventListener("click", () => {
+      selectAssetForWorkflow("video", b.dataset.useVideo);
+      setPage("video");
+      showToast("已选择该奶娃图片作为视频生成素材。");
+    }));
+    grid?.querySelectorAll("[data-use-model]").forEach((b) => b.addEventListener("click", () => {
+      selectAssetForWorkflow("model", b.dataset.useModel);
+      setPage("model");
+      showToast("已选择该奶娃图片作为模型生成素材。");
+    }));
     grid?.querySelectorAll("[data-preview-video], [data-preview-model], [data-preview]").forEach((b) => b.addEventListener("click", () => showToast("预览功能需真实文件支持")));
     grid?.querySelectorAll("[data-poll]").forEach((b) => b.addEventListener("click", async () => {
       const asset = state.assets.find((a) => a.id === b.dataset.poll);
@@ -556,11 +599,27 @@
     ];
     const el = document.getElementById("modelPipeline");
     if (!el) return;
-    el.innerHTML = steps.map((s) => { const p = s.state === "done" ? 100 : s.state === "running" ? 58 : 0; const l = s.state === "done" ? "完成" : s.state === "running" ? "处理中" : "等待"; return `<div class="pipeline-step ${s.state}"><div class="pipeline-row"><strong>${escapeHtml(s.title)}</strong><span>${l}</span></div><div class="progress" style="--value: ${p}%"><b></b></div></div>`; }).join("");
+    el.innerHTML = steps.map((s) => {
+      const p = s.state === "done" ? 100 : s.state === "running" ? 58 : 0;
+      const l = s.state === "done" ? "完成" : s.state === "running" ? "处理中" : "等待";
+      return `<div class="pipeline-step ${s.state}"><div class="pipeline-row"><strong>${escapeHtml(s.title)}</strong><span>${l}</span></div><div class="progress" style="--value: ${p}%"><b></b></div></div>`;
+    }).join("");
   }
 
-  function clearPose() { state.uploads.pose = []; document.getElementById("poseFiles").value = ""; document.getElementById("poseThumbs").innerHTML = ""; document.getElementById("posePrompt").value = ""; document.getElementById("posePreview").innerHTML = emptyState("暂无结果", "生成后会得到可继续用于视频和 3D 的图片资产。"); document.getElementById("poseStatus").textContent = "等待输入"; }
-  function loadDemoPose() { showToast("已添加示例图片资产"); }
+  function clearPose() {
+    state.uploads.pose = [];
+    state.uploads.naiwa = [];
+    const poseFiles = document.getElementById("poseFiles");
+    const naiwaFiles = document.getElementById("naiwaFiles");
+    if (poseFiles) poseFiles.value = "";
+    if (naiwaFiles) naiwaFiles.value = "";
+    document.getElementById("poseThumbs").innerHTML = "";
+    document.getElementById("naiwaThumbs").innerHTML = "";
+    document.getElementById("posePrompt").value = "";
+    document.getElementById("posePreview").innerHTML = emptyState("暂无结果", "生成后会得到奶娃图片资产，视频和 3D 模型必须从资产库选择该资产继续制作。");
+    document.getElementById("poseStatus").textContent = "等待输入";
+  }
+  function loadDemoPose() { showToast("请上传两类图片：角色原图 + 对应奶娃参考图。系统会把角色特征融合到奶娃风格中。"); }
   function seedAssets() { showToast("示例资产功能暂不可用，请使用真实生成"); }
 
   function setBusy(button, busy, label) { button.disabled = busy; button.textContent = label; }
