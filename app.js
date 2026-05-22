@@ -15,20 +15,106 @@
     assets: [],
     uploads: { pose: [], naiwa: [], video: [], model: [] },
     selectedAssets: { video: [], model: [] },
-    pollingTimers: {}
+    pollingTimers: {},
+    theme: null
   };
 
   boot();
 
   function boot() {
-    // Check for existing auth
-    const token = localStorage.getItem(TOKEN_KEY);
-    if (token) {
-      tryRestoreSession(token);
-    } else {
-      showAuthPage();
-    }
+    loadTheme().finally(() => {
+      // Check for existing auth
+      const token = localStorage.getItem(TOKEN_KEY);
+      if (token) {
+        tryRestoreSession(token);
+      } else {
+        showAuthPage();
+      }
+    });
   }
+
+  // ═══════════════════════════════════════════════════════════════════
+  // THEME
+  // ═══════════════════════════════════════════════════════════════════
+
+  async function loadTheme() {
+    try {
+      const resp = await fetch(`${API_BASE}/api/theme`);
+      if (!resp.ok) return;
+      const data = await resp.json();
+      state.theme = data.theme || null;
+      applyTheme(state.theme);
+    } catch { /* keep defaults */ }
+  }
+
+  function applyTheme(theme) {
+    if (!theme) return;
+    const colors = theme.colors || {};
+    const root = document.documentElement;
+    const cssMap = {
+      background: "--bg",
+      panel: "--panel",
+      ink: "--ink",
+      muted: "--muted",
+      line: "--line",
+      brand: "--brand",
+      brandDark: "--brand-dark",
+      brandSoft: "--brand-soft",
+      sidebar: "--sidebar-bg",
+      authGradientStart: "--auth-gradient-start",
+      authGradientEnd: "--auth-gradient-end"
+    };
+    Object.entries(cssMap).forEach(([key, cssVar]) => { if (colors[key]) root.style.setProperty(cssVar, colors[key]); });
+
+    const brand = theme.brand || {};
+    document.querySelectorAll("[data-theme-text='brand.name']").forEach((el) => { el.textContent = brand.name || "奶娃 AI 定制平台"; });
+    document.querySelectorAll("[data-theme-text='brand.subtitle']").forEach((el) => { el.textContent = brand.subtitle || "奶娃图片、视频、3D 模型资产工作台"; });
+    document.querySelectorAll("[data-theme-text='brand.mark']").forEach((el) => { el.textContent = brand.mark || "AI"; });
+    const heroTitle = document.querySelector("[data-theme-text='brand.heroTitle']");
+    if (heroTitle) heroTitle.textContent = brand.heroTitle || "奶娃角色图片生成";
+    const heroDescription = document.querySelector("[data-theme-text='brand.heroDescription']");
+    if (heroDescription) heroDescription.textContent = brand.heroDescription || "上传角色图片和对应的奶娃参考图，生成带有角色外观特征、服饰元素和身份气质的奶娃图片。";
+    document.querySelectorAll(".auth-page").forEach((el) => { if (brand.homepageImage) el.style.setProperty("--homepage-image", `url('${cssUrl(brand.homepageImage)}')`); });
+    applyGenerationDefaults(theme.generation || {});
+  }
+
+  function applyGenerationDefaults(generation) {
+    const image = generation.image || {};
+    setSelectValue("poseProvider", image.provider);
+    setSelectValue("poseViewMode", image.viewMode);
+    setTextareaValue("posePrompt", image.prompt);
+    if (image.pose) {
+      state.pose = image.pose;
+      const group = document.getElementById("poseOptions");
+      group?.querySelectorAll(".option").forEach((item) => item.classList.toggle("active", item.dataset.value === image.pose));
+    }
+
+    const video = generation.video || {};
+    setSelectValue("videoRatio", video.ratio);
+    setSelectValue("videoDuration", String(video.duration || ""));
+    setSelectValue("videoMotion", video.motion);
+    setSelectValue("videoCamera", video.camera);
+    setTextareaValue("videoPrompt", video.prompt);
+
+    const model = generation.model || {};
+    setSelectValue("modelProvider", model.provider);
+    setSelectValue("modelFormat", model.format);
+    setSelectValue("modelQuality", model.quality);
+    setSelectValue("modelTexture", model.texture);
+    setTextareaValue("modelPrompt", model.prompt);
+  }
+
+  function setSelectValue(id, value) {
+    const el = document.getElementById(id);
+    if (el && value && Array.from(el.options).some((opt) => opt.value === value)) el.value = value;
+  }
+
+  function setTextareaValue(id, value) {
+    const el = document.getElementById(id);
+    if (el && value && !el.value) el.value = value;
+  }
+
+  function cssUrl(value) { return String(value || "").replace(/'/g, "\\'").replace(/\)/g, "\\)"); }
 
   // ═══════════════════════════════════════════════════════════════════
   // AUTH
@@ -92,6 +178,7 @@
     bindUpload("modelFiles", "modelThumbs", "model");
     bindDropzones();
     bindActions();
+    applyGenerationDefaults(state.theme?.generation || {});
     loadAssets();
     renderAssets();
     renderPipeline("idle");
@@ -588,7 +675,8 @@
     if (!target) return;
     const mark = asset.type === "image" ? "IMG" : asset.type === "video" ? "MP4" : "3D";
     const artClass = asset.type === "video" ? "video" : asset.type === "model" ? "model" : "";
-    target.innerHTML = `<article class="generated-card"><div class="generated-art ${artClass}">${mark}</div><div class="generated-meta"><strong>${escapeHtml(asset.title)}</strong><span>${escapeHtml(asset.description || "")}</span></div></article>`;
+    const preview = asset.url && asset.type === "image" ? `<img src="${escapeHtml(asset.url)}" alt="${escapeHtml(asset.title)}" style="width:100%;height:100%;object-fit:cover;" />` : mark;
+    target.innerHTML = `<article class="generated-card"><div class="generated-art ${artClass}">${preview}</div><div class="generated-meta"><strong>${escapeHtml(asset.title)}</strong><span>${escapeHtml(asset.description || "")}</span></div></article>`;
   }
 
   function renderPipeline(mode, asset) {
@@ -619,15 +707,23 @@
     document.getElementById("posePreview").innerHTML = emptyState("暂无结果", "生成后会得到奶娃图片资产，视频和 3D 模型必须从资产库选择该资产继续制作。");
     document.getElementById("poseStatus").textContent = "等待输入";
   }
+
   function loadDemoPose() { showToast("请上传两类图片：角色原图 + 对应奶娃参考图。系统会把角色特征融合到奶娃风格中。"); }
   function seedAssets() { showToast("示例资产功能暂不可用，请使用真实生成"); }
 
-  function setBusy(button, busy, label) { button.disabled = busy; button.textContent = label; }
+  function setBusy(button, busy, label) { if (!button) return; button.disabled = busy; button.textContent = label; }
   function valueOf(id) { return document.getElementById(id)?.value?.trim() || ""; }
   function emptyState(title, text) { return `<div class="empty-state"><strong>${escapeHtml(title)}</strong><span>${escapeHtml(text)}</span></div>`; }
 
-  function showToast(message) { const toast = document.getElementById("toast"); toast.textContent = message; toast.classList.add("show"); clearTimeout(showToast.timer); showToast.timer = setTimeout(() => toast.classList.remove("show"), 3200); }
-  function createFileList(files) { const t = new DataTransfer(); files.forEach((f) => t.items.add(f)); return t.files; }
+  function showToast(message) {
+    const toast = document.getElementById("toast");
+    if (!toast) return;
+    toast.textContent = message;
+    toast.classList.add("show");
+    clearTimeout(showToast.timer);
+    showToast.timer = setTimeout(() => toast.classList.remove("show"), 3200);
+  }
 
+  function createFileList(files) { const t = new DataTransfer(); files.forEach((f) => t.items.add(f)); return t.files; }
   function escapeHtml(v) { return String(v || "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#039;"); }
 })();

@@ -27,7 +27,8 @@ const server = http.createServer(async (req, res) => {
       "POST /api/auth/login": handleLogin,
       "POST /api/auth/refresh": handleRefresh,
       "GET /api/health": handleHealth,
-      "GET /api/pricing": handlePricing
+      "GET /api/pricing": handlePricing,
+      "GET /api/theme": handleGetTheme
     };
 
     const publicKey = `${req.method} ${url.pathname}`;
@@ -97,6 +98,8 @@ const server = http.createServer(async (req, res) => {
         "GET /api/admin/providers": handleAdminListProviders,
         "PUT /api/admin/providers/:id": handleAdminUpdateProvider,
         "POST /api/admin/providers/:id/test": handleAdminTestProvider,
+        "GET /api/admin/theme": handleAdminGetTheme,
+        "PUT /api/admin/theme": handleAdminUpdateTheme,
         "GET /api/admin/audit-logs": handleAdminAuditLogs
       };
 
@@ -167,6 +170,11 @@ async function handleHealth(req, res) {
 
 async function handlePricing(req, res) {
   sendJson(res, 200, credits.getPricing());
+}
+
+async function handleGetTheme(req, res) {
+  const theme = await readThemeConfig();
+  sendJson(res, 200, { theme });
 }
 
 async function handleRegister(req, res) {
@@ -665,6 +673,21 @@ async function handleAdminTestProvider(req, res) {
   }
 }
 
+async function handleAdminGetTheme(req, res) {
+  const theme = await readThemeConfig();
+  sendJson(res, 200, { theme });
+}
+
+async function handleAdminUpdateTheme(req, res) {
+  const payload = await readJson(req);
+  const theme = sanitizeThemeConfig(payload.theme || payload);
+  theme.updatedAt = new Date().toISOString();
+  theme.updatedBy = req.user.userId;
+  await writeThemeConfig(theme);
+  auth.auditLog({ userId: req.user.userId, action: "admin.update_theme", detail: { brandName: theme.brand.name } });
+  sendJson(res, 200, { ok: true, theme });
+}
+
 async function handleAdminAuditLogs(req, res, url) {
   const db = getDb();
   const limit = parseInt(url.searchParams.get("limit") || "100", 10);
@@ -683,6 +706,142 @@ async function handleAdminAuditLogs(req, res, url) {
 const poseLabels = { stand: "标准奶娃", walk: "动态奶娃", action: "主题动作", sit: "坐姿奶娃", custom: "自定义奶娃" };
 const viewModeLabels = { multi: "多图特征融合", single: "单图特征提取", auto: "自动识别" };
 const providerNames = { doubao: "豆包图像生成", gpt: "GPT Image", nanobanana: "Nano Banana", seedance: "Seedance", hunyuan: "腾讯混元 3D" };
+
+function getDefaultTheme() {
+  return {
+    brand: {
+      name: "奶娃 AI 定制平台",
+      subtitle: "奶娃图片、视频、3D 模型资产工作台",
+      mark: "AI",
+      homepageImage: "",
+      heroTitle: "奶娃角色图片生成",
+      heroDescription: "上传角色图片和对应的奶娃参考图，生成带有角色外观特征、服饰元素和身份气质的奶娃图片。"
+    },
+    colors: {
+      background: "#f4f6f8",
+      panel: "#ffffff",
+      ink: "#182230",
+      muted: "#667085",
+      line: "#d9e0e8",
+      brand: "#1769e0",
+      brandDark: "#0f4eb0",
+      brandSoft: "#eaf2ff",
+      sidebar: "#101828",
+      authGradientStart: "#101828",
+      authGradientEnd: "#1d3a5c"
+    },
+    generation: {
+      image: {
+        provider: "doubao",
+        viewMode: "multi",
+        pose: "stand",
+        prompt: "根据角色图片提取五官、发型、服饰、配色和标志性特征，并融合到对应奶娃参考图的比例、风格和材质中，生成带有角色特征的奶娃图片。"
+      },
+      video: {
+        ratio: "16:9",
+        duration: "5",
+        motion: "natural",
+        camera: "push-in",
+        prompt: "奶娃角色向镜头走来，镜头轻微推进，动作自然，保持身份一致。"
+      },
+      model: {
+        provider: "doubao",
+        format: "glb",
+        quality: "preview",
+        texture: "pbr",
+        prompt: "生成适合游戏引擎预览的奶娃 3D 模型，保持角色特征和材质风格。"
+      }
+    },
+    updatedAt: null,
+    updatedBy: null
+  };
+}
+
+async function readThemeConfig() {
+  try {
+    const raw = await fs.readFile(config.themeFile, "utf8");
+    return sanitizeThemeConfig(JSON.parse(raw || "{}"));
+  } catch (error) {
+    if (error.code === "ENOENT") return getDefaultTheme();
+    throw error;
+  }
+}
+
+async function writeThemeConfig(theme) {
+  await fs.mkdir(config.dataDir, { recursive: true });
+  await fs.writeFile(config.themeFile, JSON.stringify(theme, null, 2), "utf8");
+}
+
+function sanitizeThemeConfig(input = {}) {
+  const defaults = getDefaultTheme();
+  const merged = {
+    ...defaults,
+    ...input,
+    brand: { ...defaults.brand, ...(input.brand || {}) },
+    colors: { ...defaults.colors, ...(input.colors || {}) },
+    generation: {
+      image: { ...defaults.generation.image, ...((input.generation || {}).image || {}) },
+      video: { ...defaults.generation.video, ...((input.generation || {}).video || {}) },
+      model: { ...defaults.generation.model, ...((input.generation || {}).model || {}) }
+    }
+  };
+
+  const colorKeys = ["background", "panel", "ink", "muted", "line", "brand", "brandDark", "brandSoft", "sidebar", "authGradientStart", "authGradientEnd"];
+  colorKeys.forEach((key) => {
+    merged.colors[key] = sanitizeColor(merged.colors[key], defaults.colors[key]);
+  });
+
+  merged.brand.name = limitText(merged.brand.name, defaults.brand.name, 80);
+  merged.brand.subtitle = limitText(merged.brand.subtitle, defaults.brand.subtitle, 160);
+  merged.brand.mark = limitText(merged.brand.mark, defaults.brand.mark, 8);
+  merged.brand.homepageImage = sanitizeThemeImage(merged.brand.homepageImage);
+  merged.brand.heroTitle = limitText(merged.brand.heroTitle, defaults.brand.heroTitle, 120);
+  merged.brand.heroDescription = limitText(merged.brand.heroDescription, defaults.brand.heroDescription, 300);
+
+  merged.generation.image.provider = pickAllowed(merged.generation.image.provider, ["doubao", "gpt", "nanobanana"], defaults.generation.image.provider);
+  merged.generation.image.viewMode = pickAllowed(merged.generation.image.viewMode, ["multi", "single", "auto"], defaults.generation.image.viewMode);
+  merged.generation.image.pose = pickAllowed(merged.generation.image.pose, ["stand", "walk", "action", "sit", "custom"], defaults.generation.image.pose);
+  merged.generation.image.prompt = limitText(merged.generation.image.prompt, defaults.generation.image.prompt, 1200);
+
+  merged.generation.video.ratio = pickAllowed(merged.generation.video.ratio, ["16:9", "9:16", "1:1"], defaults.generation.video.ratio);
+  merged.generation.video.duration = pickAllowed(String(merged.generation.video.duration), ["5", "10", "15"], defaults.generation.video.duration);
+  merged.generation.video.motion = pickAllowed(merged.generation.video.motion, ["natural", "medium", "strong"], defaults.generation.video.motion);
+  merged.generation.video.camera = pickAllowed(merged.generation.video.camera, ["push-in", "orbit", "static", "tracking"], defaults.generation.video.camera);
+  merged.generation.video.prompt = limitText(merged.generation.video.prompt, defaults.generation.video.prompt, 1200);
+
+  merged.generation.model.provider = pickAllowed(merged.generation.model.provider, ["doubao", "gpt", "nanobanana"], defaults.generation.model.provider);
+  merged.generation.model.format = pickAllowed(merged.generation.model.format, ["glb", "gltf", "fbx", "obj"], defaults.generation.model.format);
+  merged.generation.model.quality = pickAllowed(merged.generation.model.quality, ["preview", "standard", "high"], defaults.generation.model.quality);
+  merged.generation.model.texture = pickAllowed(merged.generation.model.texture, ["pbr", "basic", "none"], defaults.generation.model.texture);
+  merged.generation.model.prompt = limitText(merged.generation.model.prompt, defaults.generation.model.prompt, 1200);
+
+  merged.updatedAt = input.updatedAt || defaults.updatedAt;
+  merged.updatedBy = input.updatedBy || defaults.updatedBy;
+  return merged;
+}
+
+function sanitizeColor(value, fallback) {
+  const text = String(value || "").trim();
+  return /^#[0-9a-fA-F]{6}$/.test(text) ? text : fallback;
+}
+
+function sanitizeThemeImage(value) {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  if (text.startsWith("/uploads/")) return text.slice(0, 260);
+  if (/^https?:\/\//i.test(text)) return text.slice(0, 500);
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(text) && text.length <= 700000) return text;
+  return "";
+}
+
+function limitText(value, fallback, max) {
+  const text = String(value || "").trim();
+  return (text || fallback).slice(0, max);
+}
+
+function pickAllowed(value, allowed, fallback) {
+  return allowed.includes(value) ? value : fallback;
+}
 
 function allAssetsBelongToUser(db, assetIds, userId, type = null) {
   if (!Array.isArray(assetIds) || assetIds.length === 0) return false;
@@ -713,7 +872,6 @@ function extractNestedValue(obj, dotPath) {
   let current = obj;
   for (const key of keys) {
     if (current == null) return null;
-    // Handle numeric array indices
     const numKey = Number(key);
     if (!isNaN(numKey) && Array.isArray(current)) {
       current = current[numKey];
@@ -736,16 +894,15 @@ async function callProvider(providerConfig, kind, payload) {
   if (providerConfig.auth_type === "x-api-key") headers["x-api-key"] = apiKey;
   if (providerConfig.auth_type === "x-goog-api-key") headers["x-goog-api-key"] = apiKey;
 
-  let body = buildProviderBody(providerConfig, kind, payload);
+  const body = buildProviderBody(providerConfig, kind, payload);
   let bodyStr = JSON.stringify(body);
 
-  // TC3-HMAC-SHA256 signing for Tencent Cloud APIs (Hunyuan)
   if (providerConfig.auth_type === "tc3-hmac-sha256" && secretId && secretKey) {
     try {
       const signTc3 = require("./tc3-signer").signTc3;
       const signed = signTc3({
-        secretId: secretId,
-        secretKey: secretKey,
+        secretId,
+        secretKey,
         endpoint: new URL(endpoint).hostname,
         action: body.Action || "SubmitHunyuanTo3DJob",
         version: body.Version || "2023-09-01",
@@ -755,7 +912,6 @@ async function callProvider(providerConfig, kind, payload) {
       bodyStr = signed.body;
     } catch (signErr) {
       console.error("TC3 signing failed:", signErr.message);
-      // Fall through — will likely fail at the provider, but won't crash
     }
   }
 
@@ -769,14 +925,12 @@ async function callProvider(providerConfig, kind, payload) {
   }
 
   const parsed = JSON.parse(text || "{}");
-
-  // Extract asset URL using provider's response_asset_url_path (e.g., "data.0.url" or "candidates.0.content.parts.1.inlineData.data")
   let assetUrl = null;
   if (providerConfig.response_asset_url_path) {
     assetUrl = extractNestedValue(parsed, providerConfig.response_asset_url_path);
   }
 
-  return { providerJobId: parsed.id || `provider_${shortId()}`, assetUrl, raw: parsed };
+  return { providerJobId: parsed.id || extractNestedValue(parsed, "Response.JobId") || `provider_${shortId()}`, assetUrl, raw: parsed };
 }
 
 function buildProviderBody(providerConfig, kind, payload) {
@@ -831,9 +985,6 @@ function getRequestOrigin(req) {
 
 function shortId() { return crypto.randomUUID().split("-")[0]; }
 
-/**
- * Mask a secret value for display. Handles both plaintext and encrypted ("enc:...") values.
- */
 function maskSecret(value) {
   if (!value) return "";
   if (value.startsWith("enc:")) return "enc:****";
@@ -875,7 +1026,11 @@ function contentType(filePath) {
     ".webp": "image/webp",
     ".svg": "image/svg+xml",
     ".glb": "model/gltf-binary",
-    ".mp4": "video/mp4"
+    ".gltf": "model/gltf+json",
+    ".fbx": "application/octet-stream",
+    ".obj": "text/plain",
+    ".mp4": "video/mp4",
+    ".webm": "video/webm"
   };
   return types[ext] || "application/octet-stream";
 }
