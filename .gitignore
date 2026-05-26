@@ -7,4 +7,7 @@ data/*.db-shm
 data/*.db-wal
 !data/.gitkeep
 uploads/*
-!uploads/.gi
+!uploads/.gitkeep
+server.log
+server.err.log
+*.log

@@ -195,11 +195,11 @@ function seedPlatformProviders(db) {
       response_asset_url_path: "id", cost_per_call: 5
     },
     {
-      id: "hunyuan", name: "腾讯混元 3D", category: "model",
-      endpoint: "https://hunyuan.tencentcloudapi.com",
-      method: "POST", request_mode: "tencent-hunyuan3d",
-      auth_type: "tc3-hmac-sha256", model: "Hunyuan3D",
-      response_asset_url_path: "Response.JobId", cost_per_call: 10
+      id: "hunyuan", name: "腾讯混元 3D TokenHub", category: "model",
+      endpoint: "https://tokenhub.tencentmaas.com/v1/api/3d/submit",
+      method: "POST", request_mode: "tokenhub-hunyuan3d",
+      auth_type: "bearer", model: "hy-3d-express",
+      response_asset_url_path: "id", cost_per_call: 10
     }
   ];
 
@@ -215,6 +215,21 @@ function seedPlatformProviders(db) {
   });
 
   insertMany(catalog);
+
+  // Migrate older Tencent Cloud TC3 default to the TokenHub OpenAI-compatible endpoint.
+  // Preserve any existing API key while updating the non-secret connection defaults.
+  db.prepare(`
+    UPDATE platform_providers
+    SET name = ?, endpoint = ?, request_mode = ?, auth_type = ?, model = ?, response_asset_url_path = ?, updated_at = datetime('now')
+    WHERE id = 'hunyuan' AND request_mode = 'tencent-hunyuan3d'
+  `).run(
+    "腾讯混元 3D TokenHub",
+    "https://tokenhub.tencentmaas.com/v1/api/3d/submit",
+    "tokenhub-hunyuan3d",
+    "bearer",
+    "hy-3d-express",
+    "id"
+  );
 }
 
 /**
@@ -235,8 +250,8 @@ function ensureAdmin() {
       VALUES (?, ?, ?, ?, 'admin', 9999)
     `).run(id, "admin@platform.local", passwordHash, "管理员");
 
-    console.log("✅ 默认管理员已创建: admin@platform.local / admin123");
-    console.log("⚠️  请立即登录并修改密码！");
+    console.log("Default admin created: admin@platform.local / admin123");
+    console.log("Please change the password after login.");
   }
 }
 
@@ -246,5 +261,5 @@ module.exports = { getDb, initTables, ensureAdmin };
 if (require.main === module) {
   initTables();
   ensureAdmin();
-  console.log("✅ 数据库初始化完成:", dbPath);
+  console.log("Database initialized:", dbPath);
 }

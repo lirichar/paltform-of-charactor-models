@@ -451,7 +451,7 @@
       const allIds = state.selectedAssets.model;
       if (!allIds.length) throw new Error("请先从资产库选择奶娃图片作为模型素材");
 
-      const resp = await apiFetch("/api/generate/model", { method: "POST", body: JSON.stringify({ assetIds: allIds, provider: valueOf("modelProvider"), format: valueOf("modelFormat"), quality: valueOf("modelQuality"), texture: valueOf("modelTexture"), prompt: valueOf("modelPrompt") }) });
+      const resp = await apiFetch("/api/generate/model", { method: "POST", body: JSON.stringify({ assetIds: allIds, provider: valueOf("modelProvider"), format: valueOf("modelFormat"), outputFormats: ["glb", "stl"], quality: valueOf("modelQuality"), texture: valueOf("modelTexture"), prompt: valueOf("modelPrompt") }) });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || "生成失败");
 
@@ -465,6 +465,7 @@
         showToast("3D 模型任务已提交，正在生成中...");
       } else {
         renderPipeline("done", data.asset);
+        bindModelPipelineActions();
         status.textContent = "已完成";
         showToast("3D 模型已生成！");
       }
@@ -514,10 +515,13 @@
         if (data.completed) {
           stopPolling(jobId);
           const idx = state.assets.findIndex((a) => a.id === assetId);
-          if (idx !== -1) state.assets[idx] = { ...state.assets[idx], status: "completed", ...(data.job?.result || {}) };
+          if (idx !== -1) state.assets[idx] = mergeAssetJobResult(state.assets[idx], data.job?.result || {});
           renderAssets();
           showToast(`${assetType === "video" ? "视频" : "3D 模型"}生成完成！`);
-          if (assetType === "model") renderPipeline("done", state.assets[idx]);
+          if (assetType === "model") {
+            renderPipeline("done", state.assets[idx]);
+            bindModelPipelineActions();
+          }
         }
       } catch { /* retry next interval */ }
     }, POLL_INTERVAL);
@@ -597,6 +601,13 @@
 
   function renderAssetPreview(asset) {
     if (asset.url && asset.type === "image") return `<img src="${escapeHtml(asset.url)}" alt="${escapeHtml(asset.title)}" style="width:100%;height:100%;object-fit:cover;" />`;
+    if (asset.type === "model") {
+      const files = getModelFiles(asset);
+      const previewImage = asset.previewImageUrl || files.find((file) => file.previewImageUrl)?.previewImageUrl;
+      const glbUrl = getModelFileUrl(asset, "glb") || asset.url;
+      if (previewImage) return `<img src="${escapeHtml(previewImage)}" alt="${escapeHtml(asset.title)}" style="width:100%;height:100%;object-fit:cover;" />`;
+      if (glbUrl) return `<model-viewer src="${escapeHtml(glbUrl)}" camera-controls auto-rotate interaction-prompt="none" style="width:100%;height:100%;background:transparent;"></model-viewer>`;
+    }
     return asset.type === "image" ? "IMG" : asset.type === "video" ? "MP4" : "3D";
   }
 
@@ -604,8 +615,41 @@
     if (asset.status === "processing" && asset.jobId) return `<button type="button" data-poll="${asset.id}">检查进度</button>`;
     if (asset.type === "image") return `<button type="button" data-use-video="${asset.id}">用于视频</button><button type="button" data-use-model="${asset.id}">用于模型</button>`;
     if (asset.url && asset.type === "video") return `<button type="button" data-preview-video="${asset.id}">播放</button>`;
-    if (asset.url && asset.type === "model") return `<button type="button" data-preview-model="${asset.id}">预览</button>`;
+    if (asset.type === "model") {
+      const glbUrl = getModelFileUrl(asset, "glb") || asset.url;
+      const stlUrl = getModelFileUrl(asset, "stl");
+      const actions = [];
+      if (glbUrl) actions.push(`<button type="button" data-preview-model="${asset.id}">预览 GLB</button>`, `<a href="${escapeHtml(glbUrl)}" target="_blank" rel="noopener" download>下载 GLB</a>`);
+      if (stlUrl) actions.push(`<a href="${escapeHtml(stlUrl)}" target="_blank" rel="noopener" download>下载 STL</a>`);
+      if (actions.length) return actions.join("");
+    }
     return `<button type="button" data-preview="${asset.id}">预览</button>`;
+  }
+
+  function getModelFiles(asset = {}) {
+    const payloadFiles = Array.isArray(asset.payload?.modelFiles) ? asset.payload.modelFiles : [];
+    const files = Array.isArray(asset.modelFiles) ? asset.modelFiles : payloadFiles;
+    return files.filter((file) => file && file.url).map((file) => ({ ...file, type: String(file.type || inferFileType(file.url)).toLowerCase() }));
+  }
+
+  function getModelFileUrl(asset, type) {
+    const wanted = String(type || "").toLowerCase();
+    if (wanted === "glb" && asset.glbUrl) return asset.glbUrl;
+    if (wanted === "stl" && asset.stlUrl) return asset.stlUrl;
+    const file = getModelFiles(asset).find((item) => item.type === wanted);
+    return file?.url || "";
+  }
+
+  function inferFileType(url = "") {
+    const clean = String(url).split("?")[0].split("#")[0].toLowerCase();
+    const match = clean.match(/\.([a-z0-9]+)$/);
+    return match ? match[1] : "file";
+  }
+
+  function mergeAssetJobResult(asset, result = {}) {
+    const nextPayload = { ...(asset.payload || {}) };
+    if (Array.isArray(result.modelFiles)) nextPayload.modelFiles = result.modelFiles;
+    return { ...asset, status: "completed", ...result, payload: nextPayload };
   }
 
   function selectAssetForWorkflow(workflow, assetId) {
@@ -639,17 +683,59 @@
       setPage("model");
       showToast("已选择该奶娃图片作为模型生成素材。");
     }));
-    grid?.querySelectorAll("[data-preview-video], [data-preview-model], [data-preview]").forEach((b) => b.addEventListener("click", () => showToast("预览功能需真实文件支持")));
+    grid?.querySelectorAll("[data-preview-video]").forEach((b) => b.addEventListener("click", () => {
+      const asset = state.assets.find((a) => a.id === b.dataset.previewVideo);
+      if (asset?.url) window.open(asset.url, "_blank", "noopener");
+      else showToast("视频文件尚未生成");
+    }));
+    grid?.querySelectorAll("[data-preview-model]").forEach((b) => b.addEventListener("click", () => {
+      const asset = state.assets.find((a) => a.id === b.dataset.previewModel);
+      showModelPreview(asset);
+    }));
+    grid?.querySelectorAll("[data-preview]").forEach((b) => b.addEventListener("click", () => {
+      const asset = state.assets.find((a) => a.id === b.dataset.preview);
+      if (asset?.url) window.open(asset.url, "_blank", "noopener");
+      else showToast("预览功能需真实文件支持");
+    }));
     grid?.querySelectorAll("[data-poll]").forEach((b) => b.addEventListener("click", async () => {
       const asset = state.assets.find((a) => a.id === b.dataset.poll);
       if (!asset?.jobId) return;
       try {
         const resp = await apiFetch(`/api/jobs/${asset.jobId}/poll`, { method: "POST" });
         const data = await resp.json();
-        if (data.completed) { showToast("任务已完成！"); loadAssets().then(renderAssets); }
+        if (data.completed) {
+          const idx = state.assets.findIndex((a) => a.id === asset.id);
+          if (idx !== -1) state.assets[idx] = mergeAssetJobResult(state.assets[idx], data.job?.result || {});
+          renderAssets();
+          if (asset.type === "model") {
+            renderPipeline("done", state.assets[idx]);
+            bindModelPipelineActions();
+          }
+          showToast("任务已完成！");
+        }
         else showToast("仍在处理中...");
       } catch (err) { showToast(err.message); }
     }));
+  }
+
+  function showModelPreview(asset) {
+    if (!asset) return showToast("模型资产不存在");
+    const glbUrl = getModelFileUrl(asset, "glb") || asset.url;
+    const stlUrl = getModelFileUrl(asset, "stl");
+    const previewImage = asset.previewImageUrl || getModelFiles(asset).find((file) => file.previewImageUrl)?.previewImageUrl;
+    if (!glbUrl && !previewImage) return showToast("GLB 预览文件尚未生成");
+
+    const target = document.getElementById("modelPipeline");
+    if (target) {
+      const preview = glbUrl
+        ? `<model-viewer src="${escapeHtml(glbUrl)}" camera-controls auto-rotate shadow-intensity="0.7" style="width:100%;height:260px;background:#f8fafc;border-radius:8px;"></model-viewer>`
+        : `<img src="${escapeHtml(previewImage)}" alt="${escapeHtml(asset.title)}" style="width:100%;max-height:260px;object-fit:cover;border-radius:8px;" />`;
+      target.innerHTML = `<div class="model-preview-panel"><strong>${escapeHtml(asset.title)}</strong>${preview}<div class="model-file-actions">${glbUrl ? `<a href="${escapeHtml(glbUrl)}" target="_blank" rel="noopener" download>下载 GLB 预览文件</a>` : ""}${stlUrl ? `<a href="${escapeHtml(stlUrl)}" target="_blank" rel="noopener" download>下载 STL 打印文件</a>` : ""}</div></div>`;
+      setPage("model");
+      showToast("已打开 GLB 模型预览");
+      return;
+    }
+    if (glbUrl) window.open(glbUrl, "_blank", "noopener");
   }
 
   // ═══════════════════════════════════════════════════════════════════
@@ -675,14 +761,21 @@
     if (!target) return;
     const mark = asset.type === "image" ? "IMG" : asset.type === "video" ? "MP4" : "3D";
     const artClass = asset.type === "video" ? "video" : asset.type === "model" ? "model" : "";
-    const preview = asset.url && asset.type === "image" ? `<img src="${escapeHtml(asset.url)}" alt="${escapeHtml(asset.title)}" style="width:100%;height:100%;object-fit:cover;" />` : mark;
+    let preview = asset.url && asset.type === "image" ? `<img src="${escapeHtml(asset.url)}" alt="${escapeHtml(asset.title)}" style="width:100%;height:100%;object-fit:cover;" />` : mark;
+    if (asset.type === "model") {
+      const glbUrl = getModelFileUrl(asset, "glb") || asset.url;
+      const previewImage = asset.previewImageUrl || getModelFiles(asset).find((file) => file.previewImageUrl)?.previewImageUrl;
+      if (glbUrl) preview = `<model-viewer src="${escapeHtml(glbUrl)}" camera-controls auto-rotate interaction-prompt="none" style="width:100%;height:100%;background:transparent;"></model-viewer>`;
+      else if (previewImage) preview = `<img src="${escapeHtml(previewImage)}" alt="${escapeHtml(asset.title)}" style="width:100%;height:100%;object-fit:cover;" />`;
+    }
     target.innerHTML = `<article class="generated-card"><div class="generated-art ${artClass}">${preview}</div><div class="generated-meta"><strong>${escapeHtml(asset.title)}</strong><span>${escapeHtml(asset.description || "")}</span></div></article>`;
   }
 
   function renderPipeline(mode, asset) {
+    const modelLinks = asset && asset.type === "model" ? renderModelResultLinks(asset) : "";
     const steps = [
       { title: "生成正面、侧面、背面多视角", state: mode === "idle" ? "pending" : mode === "running-mv" ? "running" : "done" },
-      { title: "调用腾讯混元生成模型文件", state: mode === "done" ? "done" : mode === "running-hunyuan" ? "running" : "pending" },
+      { title: "调用腾讯混元生成 GLB 预览和 STL 打印文件", state: mode === "done" ? "done" : mode === "running-hunyuan" ? "running" : "pending" },
       { title: asset ? `保存到资产库：${asset.title}` : "保存模型资产", state: mode === "done" ? "done" : "pending" }
     ];
     const el = document.getElementById("modelPipeline");
@@ -691,7 +784,23 @@
       const p = s.state === "done" ? 100 : s.state === "running" ? 58 : 0;
       const l = s.state === "done" ? "完成" : s.state === "running" ? "处理中" : "等待";
       return `<div class="pipeline-step ${s.state}"><div class="pipeline-row"><strong>${escapeHtml(s.title)}</strong><span>${l}</span></div><div class="progress" style="--value: ${p}%"><b></b></div></div>`;
-    }).join("");
+    }).join("") + modelLinks;
+  }
+
+  function renderModelResultLinks(asset) {
+    const glbUrl = getModelFileUrl(asset, "glb") || asset.url;
+    const stlUrl = getModelFileUrl(asset, "stl");
+    if (!glbUrl && !stlUrl) return "";
+    return `<div class="model-file-actions">${glbUrl ? `<button type="button" data-inline-preview-model="${asset.id}">预览 GLB</button><a href="${escapeHtml(glbUrl)}" target="_blank" rel="noopener" download>下载 GLB</a>` : ""}${stlUrl ? `<a href="${escapeHtml(stlUrl)}" target="_blank" rel="noopener" download>下载 STL</a>` : ""}</div>`;
+  }
+
+  function bindModelPipelineActions() {
+    document.querySelectorAll("[data-inline-preview-model]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const asset = state.assets.find((item) => item.id === button.dataset.inlinePreviewModel);
+        showModelPreview(asset);
+      });
+    });
   }
 
   function clearPose() {

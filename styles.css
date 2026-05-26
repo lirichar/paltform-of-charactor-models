@@ -7,6 +7,9 @@
   --brand: #1769e0;
   --brand-dark: #0f4eb0;
   --brand-soft: #eaf2ff;
+  --sidebar-bg: #101828;
+  --auth-gradient-start: #101828;
+  --auth-gradient-end: #1d3a5c;
   --green: #12805c;
   --amber: #b54708;
   --red: #c83227;
@@ -43,7 +46,7 @@ button {
 }
 
 .sidebar {
-  background: #101828;
+  background: var(--sidebar-bg);
   color: #ffffff;
   padding: 24px 16px;
   display: flex;
@@ -435,6 +438,14 @@ textarea:focus {
   color: var(--muted);
 }
 
+.empty-state.compact {
+  max-width: none;
+  padding: 18px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
 .empty-state strong {
   color: #344054;
 }
@@ -545,6 +556,46 @@ textarea:focus {
   border-radius: inherit;
   background: var(--brand);
   transition: width .2s ease;
+}
+
+.model-preview-panel {
+  display: grid;
+  gap: 12px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.model-preview-panel strong {
+  font-size: 15px;
+}
+
+.model-file-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 18px 18px;
+}
+
+.model-preview-panel .model-file-actions {
+  padding: 0;
+}
+
+.model-file-actions button,
+.model-file-actions a {
+  min-height: 36px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: #f8fafc;
+  color: #344054;
+  font-size: 12px;
+  font-weight: 800;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 12px;
 }
 
 .asset-grid {
@@ -702,7 +753,8 @@ textarea:focus {
   margin-top: 11px;
 }
 
-.asset-actions button {
+.asset-actions button,
+.asset-actions a {
   flex: 1;
   min-height: 34px;
   border-radius: 8px;
@@ -710,6 +762,12 @@ textarea:focus {
   background: #f8fafc;
   border: 1px solid var(--line);
   font-size: 12px;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 0 8px;
 }
 
 .tags {
@@ -817,7 +875,12 @@ textarea:focus {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(135deg, #101828 0%, #1d3a5c 50%, #101828 100%);
+  background:
+    linear-gradient(135deg, rgba(16, 24, 40, .82), rgba(29, 58, 92, .82)),
+    var(--homepage-image, none),
+    linear-gradient(135deg, var(--auth-gradient-start) 0%, var(--auth-gradient-end) 50%, var(--auth-gradient-start) 100%);
+  background-size: cover;
+  background-position: center;
   padding: 24px;
 }
 
@@ -936,55 +999,4 @@ textarea:focus {
 .pricing-card {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: #fbfcfe;
-}
-
-.pricing-card strong {
-  font-size: 14px;
-}
-
-.pricing-amount {
-  font-weight: 800;
-  color: var(--brand-dark);
-  font-size: 14px;
-}
-
-.pricing-card span:not(.pricing-amount) {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.pricing-card-popular {
-  border-color: var(--brand);
-  background: var(--brand-soft);
-}
-
-.credit-table {
-  width: 100%;
-  border-collapse: collapse;
-  margin: 18px;
-  font-size: 13px;
-}
-
-.credit-table th,
-.credit-table td {
-  padding: 10px 12px;
-  text-align: left;
-  border-bottom: 1px solid var(--line);
-}
-
-.credit-table th {
-  color: var(--muted);
-  font-weight: 700;
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-
-.credit-table tbody tr:hover {
-  background: #f8fafc;
-}
+  justify-content
