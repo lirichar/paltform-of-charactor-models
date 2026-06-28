@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>奶娃 AI 定制平台</title>
+  <title>AI 资产生成平台</title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -16,8 +16,8 @@
       <div class="auth-brand">
         <div class="brand-mark" data-theme-text="brand.mark">AI</div>
         <div>
-          <h1 data-theme-text="brand.name">奶娃 AI 定制平台</h1>
-          <p data-theme-text="brand.subtitle">奶娃图片、视频、3D 模型资产工作台</p>
+          <h1 data-theme-text="brand.name">AI 资产生成平台</h1>
+          <p data-theme-text="brand.subtitle">图片、视频、3D 模型资产工作台</p>
         </div>
       </div>
 
@@ -65,23 +65,15 @@
       <div class="brand">
         <div class="brand-mark" data-theme-text="brand.mark">AI</div>
         <div>
-          <h1 data-theme-text="brand.name">奶娃 AI 定制平台</h1>
-          <p data-theme-text="brand.subtitle">奶娃图片、视频、3D 模型资产工作台</p>
+          <h1 data-theme-text="brand.name">AI 资产生成平台</h1>
+          <p data-theme-text="brand.subtitle">图片、视频、3D 模型资产工作台</p>
         </div>
       </div>
 
       <nav class="nav" aria-label="主导航">
         <button class="nav-item active" data-page="pose" type="button">
-          <span class="nav-icon">P</span>
-          <span>奶娃图片</span>
-        </button>
-        <button class="nav-item" data-page="video" type="button">
-          <span class="nav-icon">V</span>
-          <span>Seedance 视频</span>
-        </button>
-        <button class="nav-item" data-page="model" type="button">
-          <span class="nav-icon">M</span>
-          <span>3D 模型</span>
+          <span class="nav-icon">W</span>
+          <span>创作工作台</span>
         </button>
         <button class="nav-item" data-page="assets" type="button">
           <span class="nav-icon">A</span>
@@ -91,10 +83,10 @@
           <span class="nav-icon">$</span>
           <span>积分与账单</span>
         </button>
-        <a class="nav-item" id="admin-nav-link" href="/admin.html" style="display:none;text-decoration:none;">
-          <span class="nav-icon">⚙</span>
-          <span>管理后台</span>
-        </a>
+        <button class="nav-item" data-page="profile" type="button">
+          <span class="nav-icon">U</span>
+          <span>用户中心</span>
+        </button>
       </nav>
 
       <div class="sidebar-card">
@@ -102,18 +94,55 @@
         <strong id="user-info">加载中...</strong>
         <strong id="sidebarAssetCount">0 个资产</strong>
         <button class="ghost-button sidebar-logout" id="logout-btn" type="button">退出登录</button>
-        <a href="/admin.html" id="admin-link" style="display:none;margin-top:8px;font-size:12px;color:var(--brand);">管理后台 →</a>
       </div>
     </aside>
 
     <main class="workspace">
-      <!-- ─── Step 1: Naiwa Image ────────────────────────────────── -->
+      <section class="home-hero" id="homeHero">
+        <div class="home-hero-copy">
+          <span class="eyebrow">AI Asset Studio</span>
+          <h2>从一张参考图，生成可发布的图片、视频和 3D 资产</h2>
+          <p>选择风格包、上传素材，其余生成接口和模型策略由后台统一接管。</p>
+          <div class="hero-actions">
+            <button class="primary-button" data-jump-workflow="pose" type="button">开始创作</button>
+            <button class="ghost-button" data-jump-assets type="button">查看资产库</button>
+          </div>
+        </div>
+        <div class="home-hero-visual" aria-hidden="true">
+          <img src="/assets/style-examples/designer-toy.svg" alt="" />
+          <div class="hero-orbit-card hero-orbit-card-a">人物卡</div>
+          <div class="hero-orbit-card hero-orbit-card-b">3D 预览</div>
+          <div class="hero-orbit-card hero-orbit-card-c">同款制作</div>
+        </div>
+        <div class="hero-metrics" aria-label="创作流程">
+          <span><strong>1</strong> 选风格</span>
+          <span><strong>2</strong> 传参考</span>
+          <span><strong>3</strong> 出资产</span>
+        </div>
+      </section>
+
+      <div class="workflow-tabs" id="workflowTabs" aria-label="创作模式">
+        <button class="active" data-workflow-page="pose" type="button">
+          <strong>图片</strong>
+          <span>主体 + 风格参考</span>
+        </button>
+        <button data-workflow-page="video" type="button">
+          <strong>视频</strong>
+          <span>资产库图片转动态</span>
+        </button>
+        <button data-workflow-page="model" type="button">
+          <strong>3D 模型</strong>
+          <span>图片资产转模型</span>
+        </button>
+      </div>
+
+      <!-- ─── Step 1: Image Generation ───────────────────────────── -->
       <section class="page active" id="page-pose">
         <header class="page-header">
           <div>
-            <span class="eyebrow">Step 1 · 1 积分</span>
-            <h2 data-theme-text="brand.heroTitle">奶娃角色图片生成</h2>
-            <p data-theme-text="brand.heroDescription">上传角色图片和对应的奶娃参考图，生成带有角色外观特征、服饰元素和身份气质的奶娃图片。</p>
+            <span class="eyebrow">创作工作台 · 图片 · 1 积分</span>
+            <h2 data-theme-text="brand.heroTitle">风格化图片生成</h2>
+            <p data-theme-text="brand.heroDescription">上传主体参考图和对应的风格参考图，生成带有角色外观特征、服饰元素和身份气质的图片资产。</p>
           </div>
           <button class="ghost-button" id="loadDemoPose" type="button">查看输入要求</button>
         </header>
@@ -121,61 +150,42 @@
           <section class="surface">
             <div class="surface-header">
               <h3>输入</h3>
-              <span class="pill">角色图 + 奶娃参考图</span>
+              <span class="pill">主体图 + 风格参考图</span>
             </div>
             <div class="form-grid">
               <div class="field full">
-                <label for="poseFiles">角色图片</label>
+                <label>选择风格包</label>
+                <div class="style-pack-grid" id="stylePackGrid"></div>
+              </div>
+              <div class="field full">
+                <label for="poseFiles">主体参考图</label>
                 <div class="dropzone" data-dropzone="pose">
                   <input id="poseFiles" type="file" accept="image/*" multiple />
-                  <strong>选择或拖入角色图片</strong>
-                  <span>支持单张或多张角色图，用于提取脸型、发型、服装、颜色和身份特征</span>
+                  <strong>选择或拖入主体参考图</strong>
+                  <span>支持单张或多张主体参考图，用于提取外观、结构、配色和识别特征</span>
                 </div>
                 <div class="thumb-grid" id="poseThumbs"></div>
               </div>
               <div class="field full">
-                <label for="naiwaFiles">对应奶娃图片</label>
+                <label for="naiwaFiles">风格参考图</label>
                 <div class="dropzone" data-dropzone="naiwa">
                   <input id="naiwaFiles" type="file" accept="image/*" multiple />
-                  <strong>选择或拖入奶娃参考图</strong>
-                  <span>上传目标奶娃风格、比例、材质或姿态参考图，系统会把角色特征迁移到奶娃上</span>
+                  <strong>选择或拖入风格参考图</strong>
+                  <span>上传目标风格、比例、材质或姿态参考图，系统会把主体特征迁移到该风格中</span>
                 </div>
                 <div class="thumb-grid" id="naiwaThumbs"></div>
               </div>
-              <div class="field">
-                <label for="poseViewMode">角色输入</label>
-                <select id="poseViewMode">
-                  <option value="multi">多图特征融合</option>
-                  <option value="single">单图特征提取</option>
-                  <option value="auto">自动识别</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="poseProvider">图片生成接口</label>
-                <select id="poseProvider">
-                  <option value="doubao">豆包图像生成</option>
-                  <option value="gpt">GPT Image</option>
-                  <option value="nanobanana">Nano Banana</option>
-                </select>
-              </div>
+              <input id="poseViewMode" type="hidden" value="multi" />
+              <input id="poseProvider" type="hidden" value="doubao" />
               <div class="field full">
-                <label>奶娃生成目标</label>
-                <div class="option-grid" id="poseOptions">
-                  <button class="option active" data-value="stand" type="button">标准奶娃</button>
-                  <button class="option" data-value="walk" type="button">动态奶娃</button>
-                  <button class="option" data-value="action" type="button">主题动作</button>
-                  <button class="option" data-value="sit" type="button">坐姿奶娃</button>
-                  <button class="option" data-value="custom" type="button">自定义奶娃</button>
-                </div>
-              </div>
-              <div class="field full">
-                <label for="posePrompt">补充提示词</label>
-                <textarea id="posePrompt" placeholder="例如：保留角色发型、五官特征、服装配色和标志性配饰，融合为可爱奶娃比例，干净背景，适合后续视频和 3D。"></textarea>
+                <label>选择风格模板</label>
+                <div class="template-grid" id="poseTemplateGrid"></div>
+                <textarea id="posePrompt" class="visually-hidden" aria-hidden="true" tabindex="-1"></textarea>
               </div>
             </div>
             <div class="action-row">
               <button class="secondary-button" id="clearPose" type="button">清空</button>
-              <button class="primary-button" id="generatePose" type="button">生成奶娃图片（1 积分）</button>
+              <button class="primary-button" id="generatePose" type="button">生成图片资产（1 积分）</button>
             </div>
           </section>
           <aside class="surface">
@@ -186,7 +196,7 @@
             <div class="preview-stage" id="posePreview">
               <div class="empty-state">
                 <strong>暂无结果</strong>
-                <span>生成后会得到奶娃图片资产，视频和 3D 模型必须从资产库选择该资产继续制作。</span>
+                <span>生成后会得到图片资产，视频和 3D 模型必须从资产库选择该资产继续制作。</span>
               </div>
             </div>
           </aside>
@@ -197,9 +207,9 @@
       <section class="page" id="page-video">
         <header class="page-header">
           <div>
-            <span class="eyebrow">Step 2 · 5 积分</span>
+            <span class="eyebrow">创作工作台 · 视频 · 5 积分</span>
             <h2>Seedance 视频生成</h2>
-            <p>从资产库选择第一步生成的奶娃图片，填写镜头提示词，生成奶娃动态视频。</p>
+            <p>从资产库选择第一步生成的图片资产，填写镜头提示词，生成风格动态视频。</p>
           </div>
           <button class="ghost-button" data-open-assets="image" type="button">从资产库选择</button>
         </header>
@@ -211,10 +221,10 @@
             </div>
             <div class="form-grid">
               <div class="field full">
-                <label>输入奶娃图片</label>
+                <label>输入图片资产</label>
                 <div class="empty-state compact">
                   <strong>必须从资产库选择</strong>
-                  <span>视频素材只能使用资产库中的奶娃图片。请先完成 Step 1，或在资产库中点击「用于视频」。</span>
+                  <span>视频素材只能使用资产库中的图片资产。请先完成 Step 1，或在资产库中点击「用于视频」。</span>
                 </div>
                 <div class="thumb-grid" id="videoThumbs"></div>
               </div>
@@ -279,9 +289,9 @@
       <section class="page" id="page-model">
         <header class="page-header">
           <div>
-            <span class="eyebrow">Step 3 · 10 积分</span>
-            <h2>奶娃多视角与 3D 模型生成</h2>
-            <p>从资产库选择奶娃图片，先补齐多视角，再调用腾讯混元生成模型文件。</p>
+            <span class="eyebrow">创作工作台 · 3D 模型 · 10 积分</span>
+            <h2>多视角与 3D 模型生成</h2>
+            <p>从资产库选择图片资产，先补齐多视角，再调用腾讯混元生成模型文件。</p>
           </div>
           <button class="ghost-button" data-open-assets="image" type="button">从资产库选择</button>
         </header>
@@ -293,25 +303,18 @@
             </div>
             <div class="form-grid">
               <div class="field full">
-                <label>输入奶娃图片</label>
+                <label>输入图片资产</label>
                 <div class="empty-state compact">
                   <strong>必须从资产库选择</strong>
-                  <span>模型素材只能使用资产库中的奶娃图片。请先完成 Step 1，或在资产库中点击「用于模型」。</span>
+                  <span>模型素材只能使用资产库中的图片资产。请先完成 Step 1，或在资产库中点击「用于模型」。</span>
                 </div>
                 <div class="thumb-grid" id="modelThumbs"></div>
               </div>
-              <div class="field">
-                <label for="modelProvider">多视角生成接口</label>
-                <select id="modelProvider">
-                  <option value="doubao">豆包图像生成</option>
-                  <option value="gpt">GPT Image</option>
-                  <option value="nanobanana">Nano Banana</option>
-                </select>
-              </div>
+              <input id="modelProvider" type="hidden" value="doubao" />
               <div class="field">
                 <label for="modelFormat">输出文件</label>
                 <select id="modelFormat">
-                  <option value="glb">GLB 预览 + STL 打印（自动生成）</option>
+                  <option value="glb">GLB 在线预览 + STL 打印文件</option>
                 </select>
               </div>
               <div class="field">
@@ -358,14 +361,26 @@
             <p>集中管理生成结果，可按图片、视频、模型筛选，并作为后续流程输入。</p>
           </div>
           <div class="header-actions">
-            <select id="assetFilter" aria-label="资产筛选">
+            <div class="asset-filter-tabs" role="group" aria-label="资产筛选">
+              <button class="active" data-asset-filter="all" type="button">全部</button>
+              <button data-asset-filter="character" type="button">人物卡</button>
+              <button data-asset-filter="scene" type="button">场景卡</button>
+              <button data-asset-filter="model" type="button">模型</button>
+              <button data-asset-filter="published" type="button">已发布</button>
+            </div>
+            <select id="assetFilter" class="visually-hidden" aria-label="资产筛选">
               <option value="all">全部资产</option>
+              <option value="character">人物卡</option>
+              <option value="scene">场景卡</option>
+              <option value="model">模型</option>
+              <option value="published">已发布</option>
               <option value="image">图片</option>
               <option value="video">视频</option>
-              <option value="model">模型</option>
             </select>
           </div>
         </header>
+        <section class="asset-family-board" id="assetFamilyBoard"></section>
+        <section class="asset-family-detail" id="assetFamilyDetail" hidden></section>
         <section class="surface">
           <div class="surface-header">
             <h3>资产列表</h3>
@@ -402,7 +417,7 @@
             </div>
             <div class="pricing-cards">
               <div class="pricing-card">
-                <strong>奶娃图片</strong>
+                <strong>图片资产</strong>
                 <span class="pricing-amount">1 积分</span>
               </div>
               <div class="pricing-card">
@@ -457,6 +472,59 @@
           </section>
         </div>
       </section>
+
+      <section class="page" id="page-profile">
+        <header class="page-header">
+          <div>
+            <span class="eyebrow">Account</span>
+            <h2>用户中心</h2>
+            <p>登录、账户信息、积分状态和管理员入口都集中在这里；创作首页只保留普通用户需要的工作流。</p>
+          </div>
+        </header>
+
+        <div class="profile-grid">
+          <section class="surface">
+            <div class="surface-header">
+              <h3>账户信息</h3>
+              <span class="pill" id="profileRole">用户</span>
+            </div>
+            <div class="profile-list">
+              <div>
+                <span>昵称</span>
+                <strong id="profileName">--</strong>
+              </div>
+              <div>
+                <span>邮箱</span>
+                <strong id="profileEmail">--</strong>
+              </div>
+              <div>
+                <span>当前积分</span>
+                <strong id="profileCredits">--</strong>
+              </div>
+            </div>
+          </section>
+
+          <section class="surface">
+            <div class="surface-header">
+              <h3>账户操作</h3>
+            </div>
+            <div class="profile-actions">
+              <button class="ghost-button" id="profileLogout" type="button">退出登录</button>
+            </div>
+          </section>
+
+          <section class="surface admin-profile-panel" id="adminProfilePanel" hidden>
+            <div class="surface-header">
+              <h3>管理员后台</h3>
+              <span class="pill">仅管理员可见</span>
+            </div>
+            <div class="admin-entry-card">
+              <p>风格包示例图、说明、生成接口、模型、密钥和计费策略都在后台维护。</p>
+              <a class="primary-button" href="/admin.html">进入管理后台</a>
+            </div>
+          </section>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -466,4 +534,3 @@
   <script src="./app.js"></script>
 </body>
 </html>
-                                                                

@@ -28,7 +28,9 @@ const server = http.createServer(async (req, res) => {
       "POST /api/auth/refresh": handleRefresh,
       "GET /api/health": handleHealth,
       "GET /api/pricing": handlePricing,
-      "GET /api/theme": handleGetTheme
+      "GET /api/theme": handleGetTheme,
+      "GET /api/style-packs": handleGetStylePacks,
+      "GET /api/templates": handleGetTemplates
     };
 
     const publicKey = `${req.method} ${url.pathname}`;
@@ -88,6 +90,13 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    const assetPublishMatch = url.pathname.match(/^\/api\/assets\/([^/]+)\/publish$/);
+    if (req.method === "POST" && assetPublishMatch) {
+      req.params = { id: assetPublishMatch[1] };
+      await handlePublishAsset(req, res, url);
+      return;
+    }
+
     // ─── Admin routes ───────────────────────────────────────────────
     if (req.user.role === "admin") {
       const adminRoutes = {
@@ -100,6 +109,11 @@ const server = http.createServer(async (req, res) => {
         "POST /api/admin/providers/:id/test": handleAdminTestProvider,
         "GET /api/admin/theme": handleAdminGetTheme,
         "PUT /api/admin/theme": handleAdminUpdateTheme,
+        "GET /api/admin/style-packs": handleAdminGetStylePacks,
+        "PUT /api/admin/style-packs": handleAdminUpdateStylePacks,
+        "GET /api/admin/templates": handleAdminGetTemplates,
+        "PUT /api/admin/templates": handleAdminUpdateTemplates,
+        "GET /api/admin/assets": handleAdminListAssets,
         "GET /api/admin/audit-logs": handleAdminAuditLogs
       };
 
@@ -131,6 +145,13 @@ const server = http.createServer(async (req, res) => {
       if (adminProviderTestMatch) {
         req.params = { id: adminProviderTestMatch[1] };
         await handleAdminTestProvider(req, res, url);
+        return;
+      }
+
+      const adminAssetMatch = url.pathname.match(/^\/api\/admin\/assets\/([^/]+)$/);
+      if (adminAssetMatch && req.method === "PUT") {
+        req.params = { id: adminAssetMatch[1] };
+        await handleAdminUpdateAsset(req, res, url);
         return;
       }
     }
@@ -175,6 +196,16 @@ async function handlePricing(req, res) {
 async function handleGetTheme(req, res) {
   const theme = await readThemeConfig();
   sendJson(res, 200, { theme });
+}
+
+async function handleGetTemplates(req, res) {
+  const templates = await readTemplateConfig();
+  sendJson(res, 200, { templates });
+}
+
+async function handleGetStylePacks(req, res) {
+  const stylePacks = await readStylePackConfig();
+  sendJson(res, 200, { stylePacks });
 }
 
 async function handleRegister(req, res) {
@@ -239,6 +270,23 @@ async function handleListAssets(req, res, url) {
   sendJson(res, 200, { assets });
 }
 
+async function handlePublishAsset(req, res) {
+  const payload = await readJson(req);
+  const db = getDb();
+  const row = db.prepare("SELECT * FROM assets WHERE id = ? AND user_id = ?").get(req.params.id, req.user.userId);
+  if (!row) return sendJson(res, 404, { error: "Asset not found" });
+
+  const asset = parseAssetRow(row);
+  const nextPayload = {
+    ...(asset.payload || {}),
+    cardType: payload.cardType || asset.payload?.cardType || inferAssetCardType(asset),
+    published: payload.published !== false,
+    publishedAt: new Date().toISOString()
+  };
+  db.prepare("UPDATE assets SET payload = ? WHERE id = ? AND user_id = ?").run(JSON.stringify(nextPayload), req.params.id, req.user.userId);
+  sendJson(res, 200, { asset: parseAssetRow({ ...row, payload: JSON.stringify(nextPayload) }) });
+}
+
 async function handleUploadImage(req, res) {
   const payload = await readJson(req);
   if (!payload.data) {
@@ -296,8 +344,8 @@ async function handleGeneratePoseImage(req, res) {
   const cost = credits.checkCredits(req.user.userId, "pose-image");
   const db = getDb();
   const isNaiwaWorkflow = payload.workflow === "naiwa-character-transfer";
-  const imageTitle = isNaiwaWorkflow ? `${poseLabels[payload.pose] || "定制"}奶娃图` : `${poseLabels[payload.pose] || "自定义"}角色图`;
-  const imageDescriptionSuffix = isNaiwaWorkflow ? "已融合角色特征与奶娃参考风格。" : "";
+  const imageTitle = isNaiwaWorkflow ? `${poseLabels[payload.pose] || "定制"}图片资产` : `${poseLabels[payload.pose] || "自定义"}角色图`;
+  const imageDescriptionSuffix = isNaiwaWorkflow ? "已融合主体特征与风格参考。" : "";
 
   // Look up platform provider config
   const providerConfig = db.prepare("SELECT * FROM platform_providers WHERE id = ? AND enabled = 1").get(payload.provider);
@@ -307,34 +355,35 @@ async function handleGeneratePoseImage(req, res) {
     // Real provider call
     try {
       const providerResult = await callProvider(providerConfig, "image", payload);
-      credits.deductCredits(req.user.userId, "pose-image", { description: `${providerConfig.name} 生成${isNaiwaWorkflow ? "奶娃图片" : "图片"}` });
+      credits.deductCredits(req.user.userId, "pose-image", { description: `${providerConfig.name} 生成${isNaiwaWorkflow ? "图片资产" : "图片"}` });
 
       asset = {
         id: crypto.randomUUID(),
         type: "image",
         title: imageTitle,
         description: `${providerConfig.name} 生成，输入模式：${viewModeLabels[payload.viewMode] || payload.viewMode}。${imageDescriptionSuffix}`,
-        tags: [providerConfig.name, isNaiwaWorkflow ? "奶娃" : "角色", viewModeLabels[payload.viewMode] || payload.viewMode, poseLabels[payload.pose] || payload.pose],
+        tags: [providerConfig.name, isNaiwaWorkflow ? "风格" : "角色", viewModeLabels[payload.viewMode] || payload.viewMode, poseLabels[payload.pose] || payload.pose],
         status: "completed",
         providerJobId: providerResult.providerJobId,
         providerResult: providerResult,
+        url: providerResult.assetUrl || "",
         payload
       };
     } catch (error) {
-      credits.deductCredits(req.user.userId, "pose-image", { description: `${providerConfig.name} 生成${isNaiwaWorkflow ? "奶娃图片" : "图片"}（失败）` });
+      credits.deductCredits(req.user.userId, "pose-image", { description: `${providerConfig.name} 生成${isNaiwaWorkflow ? "图片资产" : "图片"}（失败）` });
       throw error;
     }
   } else {
     // Mock
     await delay(450);
-    credits.deductCredits(req.user.userId, "pose-image", { description: `Mock 生成${isNaiwaWorkflow ? "奶娃图片" : "图片"}` });
+    credits.deductCredits(req.user.userId, "pose-image", { description: `Mock 生成${isNaiwaWorkflow ? "图片资产" : "图片"}` });
 
     asset = {
       id: crypto.randomUUID(),
       type: "image",
       title: imageTitle,
       description: `${providerNames[payload.provider] || payload.provider} 生成，输入模式：${viewModeLabels[payload.viewMode] || payload.viewMode}。${imageDescriptionSuffix}`,
-      tags: [providerNames[payload.provider] || payload.provider, isNaiwaWorkflow ? "奶娃" : "角色", viewModeLabels[payload.viewMode] || payload.viewMode, poseLabels[payload.pose] || payload.pose],
+      tags: [providerNames[payload.provider] || payload.provider, isNaiwaWorkflow ? "风格" : "角色", viewModeLabels[payload.viewMode] || payload.viewMode, poseLabels[payload.pose] || payload.pose],
       status: "completed",
       providerJobId: `mock_image_${shortId()}`,
       payload
@@ -342,9 +391,9 @@ async function handleGeneratePoseImage(req, res) {
   }
 
   db.prepare(`
-    INSERT INTO assets (id, user_id, type, title, description, tags, status, provider_job_id, provider_result, payload)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(asset.id, req.user.userId, asset.type, asset.title, asset.description, JSON.stringify(asset.tags), asset.status, asset.providerJobId || null, JSON.stringify(asset.providerResult || {}), JSON.stringify(asset.payload));
+    INSERT INTO assets (id, user_id, type, title, description, tags, status, url, provider_job_id, provider_result, payload)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(asset.id, req.user.userId, asset.type, asset.title, asset.description, JSON.stringify(asset.tags), asset.status, asset.url || null, asset.providerJobId || null, JSON.stringify(asset.providerResult || {}), JSON.stringify(asset.payload));
 
   sendJson(res, 201, { asset });
 }
@@ -355,13 +404,13 @@ async function handleGenerateVideo(req, res) {
     return sendJson(res, 400, { error: "缺少必填字段：ratio、duration、motion、camera" });
   }
   if (!Array.isArray(payload.assetIds) || payload.assetIds.length === 0) {
-    return sendJson(res, 400, { error: "视频生成必须从资产库选择奶娃图片素材" });
+    return sendJson(res, 400, { error: "视频生成必须从资产库选择图片资产素材" });
   }
 
   credits.checkCredits(req.user.userId, "video");
   const db = getDb();
   if (!allAssetsBelongToUser(db, payload.assetIds, req.user.userId, "image")) {
-    return sendJson(res, 400, { error: "请选择资产库中属于当前账号的奶娃图片素材" });
+    return sendJson(res, 400, { error: "请选择资产库中属于当前账号的图片资产素材" });
   }
   const providerConfig = db.prepare("SELECT * FROM platform_providers WHERE id = 'seedance' AND enabled = 1").get();
 
@@ -422,13 +471,13 @@ async function handleGenerateModel(req, res) {
     return sendJson(res, 400, { error: "缺少必填字段：provider、format、quality、texture" });
   }
   if (!Array.isArray(payload.assetIds) || payload.assetIds.length === 0) {
-    return sendJson(res, 400, { error: "3D 模型生成必须从资产库选择奶娃图片素材" });
+    return sendJson(res, 400, { error: "3D 模型生成必须从资产库选择图片资产素材" });
   }
 
   credits.checkCredits(req.user.userId, "model");
   const db = getDb();
   if (!allAssetsBelongToUser(db, payload.assetIds, req.user.userId, "image")) {
-    return sendJson(res, 400, { error: "请选择资产库中属于当前账号的奶娃图片素材" });
+    return sendJson(res, 400, { error: "请选择资产库中属于当前账号的图片资产素材" });
   }
 
   const requestOrigin = getRequestOrigin(req);
@@ -441,10 +490,14 @@ async function handleGenerateModel(req, res) {
     })));
   const providerConfig = db.prepare("SELECT * FROM platform_providers WHERE id = 'hunyuan' AND enabled = 1").get();
   const outputFormats = normalizeModelOutputFormats(payload);
-  const modelPayload = { ...payload, outputFormats, inputAssets };
+  const previewFormat = outputFormats.includes("glb") ? "glb" : outputFormats[0] || "stl";
+  const providerInputAssets = providerConfig?.request_mode === "tencent-hunyuan3d"
+    ? await prepareTencentAi3dInputAssets(providerConfig, inputAssets)
+    : inputAssets;
+  const modelPayload = { ...payload, format: previewFormat, outputFormats, inputAssets: providerInputAssets };
 
   let asset;
-  if (providerConfig && providerConfig.api_key) {
+  if (providerConfig && hasProviderCredentials(providerConfig)) {
     try {
       const providerResult = await callProvider(providerConfig, "model", modelPayload);
       credits.deductCredits(req.user.userId, "model", { description: "腾讯混元 3D 模型生成" });
@@ -453,9 +506,9 @@ async function handleGenerateModel(req, res) {
       const jobId = crypto.randomUUID();
       const metadata = {
         assetId,
-        providerJobs: providerResult.providerJobs || [{ format: payload.format || "glb", id: providerResult.providerJobId }],
+        providerJobs: providerResult.providerJobs || [{ format: previewFormat, id: providerResult.providerJobId }],
         outputFormats,
-        previewFormat: "glb"
+        previewFormat
       };
 
       db.prepare(`
@@ -466,9 +519,9 @@ async function handleGenerateModel(req, res) {
       asset = {
         id: assetId,
         type: "model",
-        title: "奶娃 3D 模型（GLB 预览 + STL 打印）",
-        description: "腾讯混元 HY-3D-Express 正在生成 GLB 预览文件和 STL 打印文件。",
-        tags: [providerNames[payload.provider] || payload.provider, "腾讯混元", "HY-3D-Express", "GLB", "STL", payload.quality],
+        title: "3D 模型资产",
+        description: outputFormats.includes("glb") ? "正在生成可在线预览的 GLB 与 STL 模型文件。" : "正在生成 3D 模型文件。",
+        tags: [providerNames[payload.provider] || payload.provider, "腾讯混元", "3D", ...outputFormats.map((item) => item.toUpperCase()), payload.quality],
         status: "processing",
         providerJobId: providerResult.providerJobId,
         jobId,
@@ -486,9 +539,9 @@ async function handleGenerateModel(req, res) {
     asset = {
       id: crypto.randomUUID(),
       type: "model",
-      title: "奶娃 3D 模型（演示）",
-      description: "演示模式：实际接入 TokenHub 后会返回 GLB 预览文件和 STL 打印文件。",
-      tags: [providerNames[payload.provider] || payload.provider, "腾讯混元", "GLB", "STL", payload.quality],
+      title: "3D 模型（演示）",
+      description: "演示模式：实际接入腾讯混元 3D 专业版后会返回 STL 打印文件。",
+      tags: [providerNames[payload.provider] || payload.provider, "腾讯混元", "专业版", "STL", payload.quality],
       status: "completed",
       providerJobId: `mock_hunyuan_${shortId()}`,
       url: "",
@@ -672,8 +725,9 @@ async function handleAdminTestProvider(req, res) {
   const db = getDb();
   const provider = db.prepare("SELECT * FROM platform_providers WHERE id = ?").get(req.params.id);
   if (!provider) return sendJson(res, 404, { error: "供应商不存在" });
-  if (!provider.enabled || !provider.api_key) {
-    return sendJson(res, 200, { success: false, message: "供应商未启用或未配置 API Key" });
+  if (!provider.enabled || !hasProviderCredentials(provider)) {
+    const credentialLabel = provider.auth_type === "tc3-hmac-sha256" ? "SecretId/SecretKey" : "API Key";
+    return sendJson(res, 200, { success: false, message: `供应商未启用或未配置 ${credentialLabel}` });
   }
 
   // Simple connectivity test
@@ -712,6 +766,76 @@ async function handleAdminUpdateTheme(req, res) {
   sendJson(res, 200, { ok: true, theme });
 }
 
+async function handleAdminGetStylePacks(req, res) {
+  const stylePacks = await readStylePackConfig();
+  sendJson(res, 200, { stylePacks });
+}
+
+async function handleAdminUpdateStylePacks(req, res) {
+  const payload = await readJson(req);
+  const stylePacks = sanitizeStylePackConfig(payload.stylePacks || payload);
+  await writeStylePackConfig(stylePacks);
+  auth.auditLog({ userId: req.user.userId, action: "admin.update_style_packs", detail: { count: stylePacks.length } });
+  sendJson(res, 200, { ok: true, stylePacks });
+}
+
+async function handleAdminGetTemplates(req, res) {
+  const templates = await readTemplateConfig();
+  sendJson(res, 200, { templates });
+}
+
+async function handleAdminUpdateTemplates(req, res) {
+  const payload = await readJson(req);
+  const templates = sanitizeTemplateConfig(payload.templates || payload);
+  await writeTemplateConfig(templates);
+  auth.auditLog({ userId: req.user.userId, action: "admin.update_templates", detail: { count: templates.length } });
+  sendJson(res, 200, { ok: true, templates });
+}
+
+async function handleAdminListAssets(req, res, url) {
+  const db = getDb();
+  const limit = clampInt(url.searchParams.get("limit"), 1, 500, 200);
+  const type = url.searchParams.get("type") || "";
+  const published = url.searchParams.get("published") || "";
+  const rows = db.prepare(`
+    SELECT assets.*, users.email AS user_email, users.display_name AS user_display_name
+    FROM assets
+    JOIN users ON users.id = assets.user_id
+    ${type ? "WHERE assets.type = ?" : ""}
+    ORDER BY assets.created_at DESC
+    LIMIT ?
+  `).all(...(type ? [type, limit] : [limit]));
+  let assets = rows.map((row) => {
+    const { user_email, user_display_name, ...assetRow } = row;
+    return { ...parseAssetRow(assetRow), user: { email: user_email, displayName: user_display_name } };
+  });
+  if (published === "true") assets = assets.filter((asset) => Boolean(asset.payload?.published));
+  if (published === "false") assets = assets.filter((asset) => !asset.payload?.published);
+  sendJson(res, 200, { assets });
+}
+
+async function handleAdminUpdateAsset(req, res) {
+  const payload = await readJson(req);
+  const db = getDb();
+  const row = db.prepare("SELECT * FROM assets WHERE id = ?").get(req.params.id);
+  if (!row) return sendJson(res, 404, { error: "Asset not found" });
+  const asset = parseAssetRow(row);
+  const nextPayload = { ...(asset.payload || {}) };
+  if (payload.cardType !== undefined) {
+    const cardType = String(payload.cardType || "").trim();
+    if (!["character", "scene", "model"].includes(cardType)) return sendJson(res, 400, { error: "Invalid cardType" });
+    nextPayload.cardType = cardType;
+  }
+  if (payload.published !== undefined) {
+    nextPayload.published = Boolean(payload.published);
+    if (nextPayload.published) nextPayload.publishedAt = new Date().toISOString();
+    else delete nextPayload.publishedAt;
+  }
+  db.prepare("UPDATE assets SET payload = ? WHERE id = ?").run(JSON.stringify(nextPayload), req.params.id);
+  auth.auditLog({ userId: req.user.userId, action: "admin.update_asset", detail: { assetId: req.params.id, cardType: nextPayload.cardType, published: nextPayload.published } });
+  sendJson(res, 200, { asset: parseAssetRow({ ...row, payload: JSON.stringify(nextPayload) }) });
+}
+
 async function handleAdminAuditLogs(req, res, url) {
   const db = getDb();
   const limit = parseInt(url.searchParams.get("limit") || "100", 10);
@@ -727,19 +851,19 @@ async function handleAdminAuditLogs(req, res, url) {
 // HELPERS
 // ═══════════════════════════════════════════════════════════════════════
 
-const poseLabels = { stand: "标准奶娃", walk: "动态奶娃", action: "主题动作", sit: "坐姿奶娃", custom: "自定义奶娃" };
+const poseLabels = { stand: "标准风格", walk: "动态风格", action: "主题动作", sit: "坐姿风格", custom: "自定义风格" };
 const viewModeLabels = { multi: "多图特征融合", single: "单图特征提取", auto: "自动识别" };
 const providerNames = { doubao: "豆包图像生成", gpt: "GPT Image", nanobanana: "Nano Banana", seedance: "Seedance", hunyuan: "腾讯混元 3D" };
 
 function getDefaultTheme() {
   return {
     brand: {
-      name: "奶娃 AI 定制平台",
-      subtitle: "奶娃图片、视频、3D 模型资产工作台",
+      name: "AI 资产生成平台",
+      subtitle: "图片、视频、3D 模型资产工作台",
       mark: "AI",
       homepageImage: "",
-      heroTitle: "奶娃角色图片生成",
-      heroDescription: "上传角色图片和对应的奶娃参考图，生成带有角色外观特征、服饰元素和身份气质的奶娃图片。"
+      heroTitle: "风格化图片生成",
+      heroDescription: "上传主体参考图和对应的风格参考图，生成带有角色外观特征、服饰元素和身份气质的图片资产。"
     },
     colors: {
       background: "#f4f6f8",
@@ -759,21 +883,21 @@ function getDefaultTheme() {
         provider: "doubao",
         viewMode: "multi",
         pose: "stand",
-        prompt: "根据角色图片提取五官、发型、服饰、配色和标志性特征，并融合到对应奶娃参考图的比例、风格和材质中，生成带有角色特征的奶娃图片。"
+        prompt: "根据主体参考图提取五官、发型、服饰、配色和标志性特征，并融合到对应风格参考图的比例、风格和材质中，生成带有角色特征的图片资产。"
       },
       video: {
         ratio: "16:9",
         duration: "5",
         motion: "natural",
         camera: "push-in",
-        prompt: "奶娃角色向镜头走来，镜头轻微推进，动作自然，保持身份一致。"
+        prompt: "主体向镜头自然运动，镜头轻微推进，动作稳定，保持身份和风格一致。"
       },
       model: {
         provider: "doubao",
-        format: "glb",
+        format: "stl",
         quality: "preview",
         texture: "pbr",
-        prompt: "生成适合游戏引擎预览的奶娃 3D 模型，保持角色特征和材质风格。"
+        prompt: "生成适合预览和后续生产的 3D 模型，保持主体特征和材质风格。"
       }
     },
     updatedAt: null,
@@ -794,6 +918,155 @@ async function readThemeConfig() {
 async function writeThemeConfig(theme) {
   await fs.mkdir(config.dataDir, { recursive: true });
   await fs.writeFile(config.themeFile, JSON.stringify(theme, null, 2), "utf8");
+}
+
+function getDefaultStylePacks() {
+  return [
+    {
+      id: "designer-toy",
+      name: "潮玩手办",
+      description: "将人物、角色或 IP 转换成适合视频和 3D 延展的潮玩手办资产。",
+      coverImage: "/assets/style-examples/designer-toy.svg",
+      status: "active",
+      workflows: ["image", "video", "model"],
+      pricing: { image: 1, video: 5, model: 10 },
+      inputSlots: [
+        { id: "subject", name: "主体参考图", type: "image", required: true, multiple: true },
+        { id: "style_reference", name: "风格参考图", type: "image", required: true, multiple: true }
+      ]
+    },
+    {
+      id: "q-character",
+      name: "Q版角色",
+      description: "提炼主体识别特征，生成更轻量、更可爱的 Q 版角色图。",
+      coverImage: "/assets/style-examples/q-character.svg",
+      status: "active",
+      workflows: ["image", "video", "model"],
+      pricing: { image: 1, video: 5, model: 10 },
+      inputSlots: [
+        { id: "subject", name: "主体参考图", type: "image", required: true, multiple: true },
+        { id: "style_reference", name: "风格参考图", type: "image", required: false, multiple: true }
+      ]
+    },
+    {
+      id: "product-render",
+      name: "商品展示图",
+      description: "将商品或物件素材整理成干净、统一、适合展示的商业视觉资产。",
+      coverImage: "/assets/style-examples/product-render.svg",
+      status: "active",
+      workflows: ["image", "video"],
+      pricing: { image: 1, video: 5 },
+      inputSlots: [
+        { id: "subject", name: "商品参考图", type: "image", required: true, multiple: true },
+        { id: "style_reference", name: "陈列/材质参考图", type: "image", required: false, multiple: true }
+      ]
+    }
+  ];
+}
+
+async function readStylePackConfig() {
+  try {
+    const raw = await fs.readFile(config.stylePacksFile, "utf8");
+    return sanitizeStylePackConfig(JSON.parse(raw || "[]"));
+  } catch (error) {
+    if (error.code === "ENOENT") return getDefaultStylePacks();
+    throw error;
+  }
+}
+
+async function writeStylePackConfig(stylePacks) {
+  await fs.mkdir(config.dataDir, { recursive: true });
+  await fs.writeFile(config.stylePacksFile, JSON.stringify(stylePacks, null, 2), "utf8");
+}
+
+function getDefaultTemplates() {
+  return [
+    {
+      id: "classic-style",
+      styleId: "designer-toy",
+      name: "经典风格",
+      image: "",
+      prompt: "保留主体外观、结构、配色和标志性元素，融合为高质感风格化比例，干净影棚背景，适合后续视频和 3D 模型生成。"
+    },
+    {
+      id: "blindbox-toy",
+      styleId: "designer-toy",
+      name: "潮玩盲盒",
+      image: "",
+      prompt: "将角色特征转化为精致潮玩盲盒公仔，保留关键服装和身份符号，哑光软胶材质，圆润比例，高级产品摄影，纯净背景。"
+    },
+    {
+      id: "soft-plush",
+      styleId: "q-character",
+      name: "软萌毛绒",
+      image: "",
+      prompt: "生成软萌毛绒质感风格，保留主体轮廓、配色和标志性元素，柔软纤维材质，温暖柔光，治愈系产品海报风格。"
+    }
+  ];
+}
+
+async function readTemplateConfig() {
+  try {
+    const raw = await fs.readFile(config.templatesFile, "utf8");
+    return sanitizeTemplateConfig(JSON.parse(raw || "[]"));
+  } catch (error) {
+    if (error.code === "ENOENT") return getDefaultTemplates();
+    throw error;
+  }
+}
+
+async function writeTemplateConfig(templates) {
+  await fs.mkdir(config.dataDir, { recursive: true });
+  await fs.writeFile(config.templatesFile, JSON.stringify(templates, null, 2), "utf8");
+}
+
+function sanitizeTemplateConfig(input = []) {
+  const source = Array.isArray(input) ? input : [];
+  const templates = source.map((item, index) => ({
+    id: sanitizeTemplateId(item.id || item.name || `template-${index + 1}`),
+    styleId: sanitizeTemplateId(item.styleId || item.style_id || "designer-toy"),
+    name: limitText(item.name, `模板 ${index + 1}`, 40),
+    image: sanitizeThemeImage(item.image || item.imageUrl || ""),
+    prompt: limitText(item.prompt, "", 1800)
+  })).filter((item) => item.name && item.prompt);
+  return templates.length ? templates.slice(0, 24) : getDefaultTemplates();
+}
+
+function sanitizeStylePackConfig(input = []) {
+  const source = Array.isArray(input) ? input : [];
+  const packs = source.map((item, index) => {
+    const workflows = Array.isArray(item.workflows) ? item.workflows : [];
+    const inputSlots = Array.isArray(item.inputSlots || item.input_slots) ? (item.inputSlots || item.input_slots) : [];
+    return {
+      id: sanitizeTemplateId(item.id || item.name || `style-${index + 1}`),
+      name: limitText(item.name, `风格包 ${index + 1}`, 40),
+      description: limitText(item.description, "", 220),
+      coverImage: sanitizeThemeImage(item.coverImage || item.cover_image || item.image || ""),
+      status: pickAllowed(item.status || "active", ["active", "hidden"], "active"),
+      workflows: workflows.map((value) => String(value || "").trim()).filter((value) => ["image", "video", "model"].includes(value)).slice(0, 3),
+      pricing: {
+        image: clampInt(item.pricing?.image, 1, 999, 1),
+        video: clampInt(item.pricing?.video, 1, 999, 5),
+        model: clampInt(item.pricing?.model, 1, 999, 10)
+      },
+      inputSlots: inputSlots.map((slot, slotIndex) => ({
+        id: sanitizeTemplateId(slot.id || `slot-${slotIndex + 1}`),
+        name: limitText(slot.name, `输入 ${slotIndex + 1}`, 40),
+        type: pickAllowed(slot.type || "image", ["image"], "image"),
+        required: slot.required !== false,
+        multiple: slot.multiple !== false
+      })).slice(0, 6)
+    };
+  }).filter((item) => item.name);
+
+  return packs.length ? packs.slice(0, 24).map((item) => ({
+    ...item,
+    workflows: item.workflows.length ? item.workflows : ["image"]
+  })) : getDefaultStylePacks();
+}
+
+function sanitizeTemplateId(value) {
+  return String(value || "template").trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || `template-${shortId()}`;
 }
 
 function sanitizeThemeConfig(input = {}) {
@@ -834,7 +1107,7 @@ function sanitizeThemeConfig(input = {}) {
   merged.generation.video.prompt = limitText(merged.generation.video.prompt, defaults.generation.video.prompt, 1200);
 
   merged.generation.model.provider = pickAllowed(merged.generation.model.provider, ["doubao", "gpt", "nanobanana"], defaults.generation.model.provider);
-  merged.generation.model.format = pickAllowed(merged.generation.model.format, ["glb", "gltf", "fbx", "obj"], defaults.generation.model.format);
+  merged.generation.model.format = pickAllowed(merged.generation.model.format, ["stl"], defaults.generation.model.format);
   merged.generation.model.quality = pickAllowed(merged.generation.model.quality, ["preview", "standard", "high"], defaults.generation.model.quality);
   merged.generation.model.texture = pickAllowed(merged.generation.model.texture, ["pbr", "basic", "none"], defaults.generation.model.texture);
   merged.generation.model.prompt = limitText(merged.generation.model.prompt, defaults.generation.model.prompt, 1200);
@@ -867,6 +1140,12 @@ function pickAllowed(value, allowed, fallback) {
   return allowed.includes(value) ? value : fallback;
 }
 
+function clampInt(value, min, max, fallback) {
+  const number = Number.parseInt(value, 10);
+  if (!Number.isFinite(number)) return fallback;
+  return Math.min(max, Math.max(min, number));
+}
+
 
 function getAssetsByIds(db, assetIds, userId, type = null) {
   const uniqueIds = [...new Set((assetIds || []).filter(Boolean))];
@@ -881,9 +1160,10 @@ function normalizeModelOutputFormats(payload = {}) {
   const requested = [];
   if (Array.isArray(payload.outputFormats)) requested.push(...payload.outputFormats);
   if (payload.format) requested.push(payload.format);
-  requested.push("glb", "stl");
+  requested.push("stl");
   const allowed = new Set(["glb", "stl", "obj", "fbx", "usdz", "mp4"]);
-  return [...new Set(requested.map((item) => String(item || "").toLowerCase()).filter((item) => allowed.has(item)))];
+  const normalized = [...new Set(requested.map((item) => String(item || "").toLowerCase()).filter((item) => allowed.has(item)))];
+  return normalized.length ? normalized : ["stl"];
 }
 
 function parseJobRow(row) {
@@ -896,16 +1176,182 @@ function parseJobRow(row) {
   };
 }
 
+function hasProviderCredentials(providerConfig = {}) {
+  if (providerConfig.auth_type === "tc3-hmac-sha256") {
+    return Boolean(providerConfig.secret_id && providerConfig.secret_key);
+  }
+  return Boolean(providerConfig.api_key);
+}
+
+async function prepareTencentAi3dInputAssets(providerConfig, inputAssets = []) {
+  if (!Array.isArray(inputAssets) || inputAssets.length === 0) return inputAssets;
+  const cosConfig = getTencentCosConfig(providerConfig);
+  if (!cosConfig.bucket || !cosConfig.region) return inputAssets;
+
+  const prepared = [];
+  for (const asset of inputAssets) {
+    if (!asset) continue;
+    if (isTencentAccessibleImageUrl(asset.url) && !isLocalAssetUrl(asset.url)) {
+      prepared.push(asset);
+      continue;
+    }
+    const uploadedUrl = await uploadAssetImageToTencentCos(asset, providerConfig, cosConfig);
+    prepared.push({
+      ...asset,
+      originalUrl: asset.url,
+      url: uploadedUrl,
+      cosUrl: uploadedUrl
+    });
+  }
+  return prepared;
+}
+
+function getTencentCosConfig(providerConfig = {}) {
+  const extra = parseExtraHeaders(providerConfig.extra_headers);
+  const cos = extra.cos || extra.tencentCos || {};
+  return {
+    bucket: String(cos.bucket || extra.cos_bucket || process.env.TENCENT_COS_BUCKET || "").trim(),
+    region: String(cos.region || extra.cos_region || process.env.TENCENT_COS_REGION || "ap-guangzhou").trim(),
+    prefix: String(cos.prefix || extra.cos_prefix || process.env.TENCENT_COS_PREFIX || "ai3d-inputs").trim().replace(/^\/+|\/+$/g, ""),
+    domain: String(cos.domain || extra.cos_domain || process.env.TENCENT_COS_DOMAIN || "").trim().replace(/\/+$/g, "")
+  };
+}
+
+function parseExtraHeaders(value) {
+  if (!value) return {};
+  if (typeof value === "object") return value;
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function isTencentAccessibleImageUrl(url = "") {
+  return /^https?:\/\//i.test(String(url || ""));
+}
+
+function isLocalAssetUrl(url = "") {
+  try {
+    const parsed = new URL(url);
+    return ["localhost", "127.0.0.1", "0.0.0.0"].includes(parsed.hostname) || parsed.hostname.endsWith(".local");
+  } catch {
+    return String(url || "").startsWith("/uploads/");
+  }
+}
+
+async function uploadAssetImageToTencentCos(asset, providerConfig, cosConfig) {
+  const buffer = await readAssetImageBuffer(asset);
+  if (!buffer?.length) {
+    const error = new Error("腾讯 AI3D 专业版需要公网 ImageUrl；当前图片不是公网 URL，也无法读取本地文件用于上传 COS。");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const { ensureDecrypted } = require("./crypto");
+  const secretId = ensureDecrypted(providerConfig.secret_id);
+  const secretKey = ensureDecrypted(providerConfig.secret_key);
+  const ext = inferImageExtension(asset.url || asset.originalUrl || asset.id || "input.png");
+  const keyParts = [cosConfig.prefix, `${asset.id || crypto.randomUUID()}-${Date.now()}${ext}`].filter(Boolean);
+  const objectKey = keyParts.join("/");
+  const host = `${cosConfig.bucket}.cos.${cosConfig.region}.myqcloud.com`;
+  const url = `https://${host}/${objectKey.split("/").map(encodeURIComponent).join("/")}`;
+  const method = "PUT";
+  const pathname = `/${objectKey}`;
+  const now = Math.floor(Date.now() / 1000);
+  const expires = now + 900;
+  const contentType = inferImageContentType(ext);
+  const authorization = buildCosAuthorization({ secretId, secretKey, method, pathname, host, now, expires });
+
+  const response = await fetch(url, {
+    method,
+    headers: {
+      Authorization: authorization,
+      Host: host,
+      "Content-Type": contentType,
+      "Content-Length": String(buffer.length)
+    },
+    body: buffer,
+    signal: AbortSignal.timeout(120000)
+  });
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    const error = new Error(`上传图片到腾讯 COS 失败（HTTP ${response.status}）${text ? `：${text.slice(0, 180)}` : ""}`);
+    error.statusCode = 502;
+    throw error;
+  }
+
+  return cosConfig.domain ? `${cosConfig.domain}/${objectKey.split("/").map(encodeURIComponent).join("/")}` : url;
+}
+
+async function readAssetImageBuffer(asset = {}) {
+  const originalUrl = asset.originalUrl || asset.url || "";
+  if (originalUrl.startsWith("/uploads/")) {
+    const fileName = path.basename(originalUrl);
+    const filePath = path.join(config.uploadDir, fileName);
+    if (!filePath.startsWith(config.uploadDir)) return null;
+    return fs.readFile(filePath);
+  }
+  if (asset.imageBase64) return Buffer.from(asset.imageBase64, "base64");
+  return null;
+}
+
+function inferImageExtension(url = "") {
+  const clean = String(url).split("?")[0].toLowerCase();
+  const ext = path.extname(clean);
+  if ([".png", ".jpg", ".jpeg", ".webp", ".gif"].includes(ext)) return ext === ".jpeg" ? ".jpg" : ext;
+  return ".png";
+}
+
+function inferImageContentType(ext = ".png") {
+  return {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif"
+  }[ext] || "image/png";
+}
+
+function buildCosAuthorization({ secretId, secretKey, method, pathname, host, now, expires }) {
+  const keyTime = `${now};${expires}`;
+  const signKey = crypto.createHmac("sha1", secretKey).update(keyTime).digest("hex");
+  const httpString = [
+    method.toLowerCase(),
+    pathname,
+    "",
+    `host=${host}`,
+    ""
+  ].join("\n");
+  const stringToSign = [
+    "sha1",
+    keyTime,
+    crypto.createHash("sha1").update(httpString).digest("hex"),
+    ""
+  ].join("\n");
+  const signature = crypto.createHmac("sha1", signKey).update(stringToSign).digest("hex");
+  return [
+    "q-sign-algorithm=sha1",
+    `q-ak=${secretId}`,
+    `q-sign-time=${keyTime}`,
+    `q-key-time=${keyTime}`,
+    "q-header-list=host",
+    "q-url-param-list=",
+    `q-signature=${signature}`
+  ].join("&");
+}
+
 async function pollHunyuanJob(db, job) {
   const providerConfig = db.prepare("SELECT * FROM platform_providers WHERE id = ?").get(job.provider_id);
-  if (!providerConfig || !providerConfig.api_key) return;
+  if (!providerConfig || !hasProviderCredentials(providerConfig)) return;
 
   const payload = JSON.parse(job.payload || "{}");
   const metadata = JSON.parse(job.metadata || "{}");
   const queryResults = [];
   const providerJobs = Array.isArray(metadata.providerJobs) && metadata.providerJobs.length
     ? metadata.providerJobs
-    : [{ id: job.provider_job_id, format: payload.format || "glb" }];
+    : [{ id: job.provider_job_id, format: payload.format || "stl" }];
 
   for (const providerJob of providerJobs) {
     const query = await queryHunyuanProvider(providerConfig, providerJob.id, { ...payload, format: providerJob.format }, metadata);
@@ -929,12 +1375,13 @@ async function pollHunyuanJob(db, job) {
   }
 
   const modelFiles = queryResults.flatMap((item) => extractHunyuanModelFiles(item.raw || item, [item.format]));
-  const glbFile = modelFiles.find((file) => file.type === "glb") || modelFiles[0] || null;
   const stlFile = modelFiles.find((file) => file.type === "stl") || null;
+  const glbFile = modelFiles.find((file) => file.type === "glb") || null;
+  const primaryFile = stlFile || glbFile || modelFiles[0] || null;
   const previewImageUrl = queryResults.find((item) => item.previewImageUrl)?.previewImageUrl || modelFiles.find((file) => file.previewImageUrl)?.previewImageUrl || "";
   const result = {
     status: "completed",
-    url: glbFile?.url || "",
+    url: primaryFile?.url || "",
     previewImageUrl,
     modelFiles,
     glbUrl: glbFile?.url || "",
@@ -961,14 +1408,15 @@ function normalizeProviderJobStatus(status) {
 async function queryHunyuanProvider(providerConfig, providerJobId, payload = {}, metadata = {}) {
   if (providerConfig.request_mode === "tokenhub-hunyuan3d") {
     const queryEndpoint = getTokenHubQueryEndpoint(providerConfig.endpoint);
-    const model = payload.hunyuanModel || providerConfig.model || "hy-3d-express";
+    const model = payload.hunyuanModel || providerConfig.model || "hunyuan3.1";
     const response = await callProviderRaw(providerConfig, queryEndpoint, { model, id: providerJobId });
     return normalizeHunyuanQueryResponse(response);
   }
 
   const response = await callProviderRaw(providerConfig, providerConfig.endpoint, {
-    Action: "QueryHunyuanTo3DRapidJob",
+    Action: "QueryHunyuanTo3DProJob",
     Version: "2025-05-13",
+    Service: "ai3d",
     JobId: providerJobId
   });
   return normalizeHunyuanQueryResponse(response);
@@ -984,7 +1432,7 @@ function normalizeHunyuanQueryResponse(raw) {
   return {
     status: response.status || response.Status || response.JobStatus || response.state,
     progress: response.progress || response.Progress || null,
-    previewImageUrl: response.preview_image_url || response.PreviewImageUrl || null,
+    previewImageUrl: response.preview_image_url || response.PreviewImageUrl || response.PreviewUrl || response.CoverUrl || null,
     error: response.error || response.Error?.Message || response.Message || null,
     raw
   };
@@ -997,6 +1445,11 @@ function extractHunyuanModelFiles(raw, preferredFormats = []) {
   if (Array.isArray(response.Data)) candidates.push(...response.Data);
   if (Array.isArray(response.ResultFiles)) candidates.push(...response.ResultFiles);
   if (Array.isArray(response.ModelFiles)) candidates.push(...response.ModelFiles);
+  if (Array.isArray(response.FileUrls)) candidates.push(...response.FileUrls.map((url) => ({ url })));
+  if (response.ResultUrl) candidates.push({ url: response.ResultUrl });
+  if (response.ModelUrl) candidates.push({ url: response.ModelUrl });
+  if (response.FileUrl) candidates.push({ url: response.FileUrl });
+  if (response.Url) candidates.push({ url: response.Url });
 
   const files = candidates.map((item) => {
     const url = item.url || item.Url || item.FileUrl || item.ModelUrl || "";
@@ -1043,10 +1496,11 @@ async function callProviderRaw(providerConfig, endpoint, body) {
     const signed = signTc3({
       secretId,
       secretKey,
-      endpoint: new URL(endpoint).hostname,
+      service: body.Service || serviceFromEndpoint(endpoint),
+      host: new URL(endpoint).hostname,
       action: body.Action,
       version: body.Version,
-      payload: body
+      payload: stripTencentControlFields(body)
     });
     Object.assign(headers, signed.headers);
     bodyStr = signed.body;
@@ -1060,6 +1514,21 @@ async function callProviderRaw(providerConfig, endpoint, body) {
     throw error;
   }
   return JSON.parse(text || "{}");
+}
+
+function stripTencentControlFields(body = {}) {
+  const { Action, Version, Service, ...payload } = body;
+  return payload;
+}
+
+function serviceFromEndpoint(endpoint = "") {
+  try {
+    const host = new URL(endpoint).hostname;
+    const [service] = host.split(".");
+    return service || "hunyuan";
+  } catch {
+    return "hunyuan";
+  }
 }
 
 function allAssetsBelongToUser(db, assetIds, userId, type = null) {
@@ -1080,6 +1549,13 @@ function parseAssetRow(row) {
     payload: JSON.parse(row.payload || "{}"),
     provider_result: JSON.parse(row.provider_result || "null")
   };
+}
+
+function inferAssetCardType(asset = {}) {
+  const text = [asset.title, asset.description, ...(asset.tags || []), asset.payload?.styleName, asset.payload?.prompt].filter(Boolean).join(" ").toLowerCase();
+  if (/scene|背景|场景|空间|商品|产品|product/.test(text)) return "scene";
+  if (asset.type === "model") return "model";
+  return "character";
 }
 
 /**
@@ -1126,33 +1602,54 @@ async function callProvider(providerConfig, kind, payload) {
     assetUrl = extractNestedValue(parsed, providerConfig.response_asset_url_path);
   }
 
-  return { providerJobId: parsed.id || extractNestedValue(parsed, "Response.JobId") || `provider_${shortId()}`, assetUrl, raw: parsed };
+  const providerJobId = parsed.id || parsed.JobId || extractNestedValue(parsed, "Response.JobId") || extractNestedValue(parsed, "Response.JobID") || `provider_${shortId()}`;
+  return { providerJobId, assetUrl, raw: parsed };
 }
 
 function buildProviderBody(providerConfig, kind, payload) {
   switch (providerConfig.request_mode) {
-    case "openai-image": return { model: providerConfig.model, prompt: payload.prompt || "生成带有角色特征的奶娃图片", size: "1024x1024" };
-    case "volcengine-seedream-image": return { model: providerConfig.model, prompt: payload.prompt || "生成带有角色特征的奶娃图片", response_format: "url", size: "2K" };
-    case "gemini-image": return { contents: [{ parts: [{ text: payload.prompt || "生成带有角色特征的奶娃图片" }] }], generationConfig: { responseModalities: ["TEXT", "IMAGE"] } };
+    case "openai-image": return { model: providerConfig.model, prompt: payload.prompt || "生成带有角色特征的图片资产", size: "1024x1024" };
+    case "volcengine-seedream-image": return { model: providerConfig.model, prompt: payload.prompt || "生成带有角色特征的图片资产", response_format: "url", size: "2K" };
+    case "gemini-image": return { contents: [{ parts: [{ text: payload.prompt || "生成带有角色特征的图片资产" }] }], generationConfig: { responseModalities: ["TEXT", "IMAGE"] } };
     case "volcengine-seedance-task": return { model: providerConfig.model, content: [{ type: "text", text: payload.prompt || "角色自然运动" }], duration: Number(payload.duration || 5), ratio: payload.ratio || "16:9" };
     case "tokenhub-hunyuan3d": return buildTokenHubHunyuan3DBody(providerConfig, payload);
-    case "tencent-hunyuan3d": return { Action: "SubmitHunyuanTo3DRapidJob", Version: "2025-05-13", Prompt: payload.prompt || "生成角色 3D 模型", ImageUrl: firstInputImageUrl(payload), ResultFormat: (payload.format || "glb").toUpperCase(), EnablePBR: payload.texture === "pbr", EnableGeometry: payload.texture === "none" };
+    case "tencent-hunyuan3d": return buildTencentHunyuan3DProBody(payload);
     default: return { kind, model: providerConfig.model, ...payload };
   }
 }
 
+function buildTencentHunyuan3DProBody(payload) {
+  return {
+    Action: "SubmitHunyuanTo3DProJob",
+    Version: "2025-05-13",
+    Service: "ai3d",
+    ImageUrl: firstInputImageUrl(payload)
+  };
+}
+
 function buildTokenHubHunyuan3DBody(providerConfig, payload) {
   const body = {
-    model: payload.hunyuanModel || providerConfig.model || "hy-3d-express",
-    result_format: String(payload.format || "glb").toUpperCase(),
+    model: payload.hunyuanModel || providerConfig.model || "hunyuan3.1",
+    result_format: String(payload.format || "stl").toUpperCase(),
+    ResultFormat: String(payload.format || "stl").toUpperCase(),
     enable_pbr: payload.texture === "pbr",
-    enable_geometry: payload.texture === "none"
+    EnablePBR: payload.texture === "pbr",
+    enable_geometry: payload.texture === "none",
+    EnableGeometry: payload.texture === "none"
   };
   const imageBase64 = firstInputImageBase64(payload);
   const imageUrl = firstInputImageUrl(payload);
-  if (imageBase64) body.image_base64 = imageBase64;
-  else if (imageUrl) body.image_url = imageUrl;
-  else body.prompt = (payload.prompt || "生成角色 3D 模型").slice(0, 200);
+  if (imageBase64) {
+    body.image_base64 = imageBase64;
+    body.ImageBase64 = imageBase64;
+  } else if (imageUrl) {
+    body.image_url = imageUrl;
+    body.ImageUrl = imageUrl;
+  } else {
+    const prompt = (payload.prompt || "生成角色 3D 模型").slice(0, 200);
+    body.prompt = prompt;
+    body.Prompt = prompt;
+  }
   return body;
 }
 

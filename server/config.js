@@ -9,6 +9,8 @@ const config = {
   dataDir: path.join(rootDir, "data"),
   uploadDir: path.join(rootDir, "uploads"),
   themeFile: path.join(rootDir, "data", "theme.json"),
+  stylePacksFile: path.join(rootDir, "data", "style-packs.json"),
+  templatesFile: path.join(rootDir, "data", "templates.json"),
   mockMode: process.env.MOCK_MODE !== "false",
   encryptionEnabled: Boolean(process.env.ENCRYPTION_KEY),
   pollInterval: Number(process.env.POLL_INTERVAL || 5000),

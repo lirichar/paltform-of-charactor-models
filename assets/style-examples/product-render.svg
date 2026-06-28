@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" role="img" aria-label="Product render style example">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f8fafc"/>
+      <stop offset="1" stop-color="#e0f2fe"/>
+    </linearGradient>
+    <linearGradient id="box" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#22c55e"/>
+      <stop offset="1" stop-color="#2563eb"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="400" fill="url(#bg)"/>
+  <ellipse cx="320" cy="324" rx="170" ry="36" fill="#0f172a" opacity=".12"/>
+  <path d="M232 132l88-50 88 50-88 52z" fill="#93c5fd"/>
+  <path d="M232 132l88 52v118l-88-52z" fill="#38bdf8"/>
+  <path d="M408 132l-88 52v118l88-52z" fill="url(#box)"/>
+  <path d="M270 112l88 52" stroke="#ffffff" stroke-width="10" opacity=".75"/>
+  <circle cx="444" cy="92" r="34" fill="#f97316" opacity=".9"/>
+  <circle cx="190" cy="248" r="22" fill="#a78bfa" opacity=".8"/>
+</svg>
